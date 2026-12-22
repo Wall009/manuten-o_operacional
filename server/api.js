@@ -1,0 +1,393 @@
+'use strict';
+const crypto = require('crypto');
+const express = require('express');
+const { q, transacao } = require('./db');
+const auth = require('./auth');
+const LIM = require('./limites');
+const { sincronizarAgora } = require('./compras');
+
+const router = express.Router();
+const erro = (status, msg) => Object.assign(new Error(msg), { status });
+const wrap = (fn) => (req, res) => fn(req, res).catch((e) => {
+  const status = e.status || (e.code === '23505' ? 409 : 500);
+  if (status === 500) console.error(`[api] ${req.method} ${req.path}:`, e.message);
+  res.status(status).json({ erro: e.status ? e.message : status === 409 ? 'Já existe um registro igual' : 'Erro interno ao processar a requisição' });
+});
+const txt = (v, max = 500) => String(v ?? '').trim().slice(0, max);
+const num = (v) => { const t = String(v ?? '').trim(); const n = Number(t.includes(',') ? t.replace(/\./g, '').replace(',', '.') : t); return t && Number.isFinite(n) ? n : null; };
+const positivo = (v, nome) => { const n = num(v); if (!(n > 0) || n > 1e6) throw erro(400, `${nome}: informe um número maior que zero`); return n; };
+const naoNeg = (v, nome) => { if (v === undefined || v === null || v === '') return 0; const n = num(v); if (n === null || n < 0 || n > 1e8) throw erro(400, `${nome}: número inválido`); return n; };
+const inteiro = (v, nome) => { const n = Number(v); if (!Number.isInteger(n) || n <= 0 || n > 2e9) throw erro(400, `${nome} inválido`); return n; };
+const um = (v, lista, padrao) => (lista.includes(v) ? v : padrao);
+// quem pode: admin sempre; os demais perfis listados
+const so = (...perfis) => (req, _res, next) => (req.user.perfil === 'admin' || perfis.includes(req.user.perfil) ? next() : next(erro(403, 'Seu perfil não permite esta ação')));
+const BALCAO = so('encarregado', 'almoxarife'), ESTOQUE = so('almoxarife'), CHEFIA = so('encarregado');
+
+// só aceita alterações vindas do próprio site
+router.use((req, _res, next) => {
+  if (req.method === 'GET') return next();
+  const o = req.headers.origin, sfs = req.headers['sec-fetch-site'];
+  let host = null; try { host = o ? new URL(o).host : null; } catch { host = 'invalido'; }
+  if ((sfs && !['same-origin', 'none'].includes(sfs)) || (host && host !== req.headers.host && host !== req.headers['x-forwarded-host'])) return next(erro(403, 'Origem não permitida'));
+  next();
+});
+
+router.post('/login', wrap(async (req, res) => {
+  const user = txt(req.body && req.body.username, 60).toLowerCase();
+  const chaves = [`u|${user}`, `ip|${req.ip}`];
+  if (LIM.quantos(chaves[0], 600000) >= 8 || LIM.quantos(chaves[1], 600000) >= 30) throw erro(429, 'Muitas tentativas. Aguarde alguns minutos.');
+  const u = (await q('SELECT * FROM usuarios WHERE username = $1 AND ativo', [user])).rows[0];
+  if (!(await auth.confereSenha(String((req.body && req.body.senha) || ''), u ? u.senha_hash : '00$00')) || !u) {
+    chaves.forEach((k) => LIM.registrar(k, 600000));
+    throw erro(401, 'Usuário ou senha inválidos');
+  }
+  await auth.entrar(req, res, u);
+  res.json({ id: u.id, nome: u.nome, perfil: u.perfil });
+}));
+router.post('/logout', wrap(async (req, res) => { await auth.sair(req, res); res.json({ ok: true }); }));
+router.use((req, _res, next) => (req.user ? next() : next(erro(401, 'Não autenticado'))));
+router.get('/me', (req, res) => res.json(req.user));
+router.post('/senha', wrap(async (req, res) => {
+  const { atual, nova } = req.body || {};
+  if (String(nova || '').length < 8) throw erro(400, 'A nova senha precisa de 8 caracteres ou mais');
+  const u = (await q('SELECT senha_hash FROM usuarios WHERE id = $1', [req.user.id])).rows[0];
+  if (!(await auth.confereSenha(String(atual || ''), u.senha_hash))) throw erro(400, 'Senha atual incorreta');
+  await q('UPDATE usuarios SET senha_hash = $2 WHERE id = $1', [req.user.id, await auth.hashSenha(String(nova))]);
+  res.json({ ok: true });
+}));
+
+// ---------- cadastros ----------
+router.get('/base', wrap(async (req, res) => {
+  const [veiculos, itens, equipe] = await Promise.all([
+    q('SELECT * FROM veiculos ORDER BY placa'),
+    q(`SELECT i.*, COALESCE((SELECT SUM(x.qtd) FROM os_itens x JOIN ordens o ON o.id = x.os_id WHERE x.item_id = i.id AND x.destino = 'estoque' AND x.baixado_em IS NULL AND NOT x.removido AND o.status <> 'cancelada'), 0) AS reservado,
+              EXISTS (SELECT 1 FROM pedido_itens pi JOIN pedidos p ON p.id = pi.pedido_id WHERE pi.item_id = i.id AND p.entrada_em IS NULL AND p.etapa <> 'cancelado') AS em_compra
+         FROM itens i ORDER BY i.descricao`),
+    q("SELECT id, nome, perfil FROM usuarios WHERE ativo ORDER BY nome"),
+  ]);
+  res.json({ veiculos: veiculos.rows, itens: itens.rows, equipe: equipe.rows });
+}));
+router.post('/veiculos', CHEFIA, wrap(async (req, res) => {
+  const b = req.body || {}, placa = txt(b.placa, 8).toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (placa.length !== 7) throw erro(400, 'Placa inválida');
+  const v = [placa, txt(b.modelo, 80), txt(b.tipo, 40), Math.round(naoNeg(b.km, 'Km')), b.ativo !== false];
+  if (b.id) await q('UPDATE veiculos SET placa=$1, modelo=$2, tipo=$3, km=$4, ativo=$5 WHERE id=$6', [...v, inteiro(b.id, 'Veículo')]);
+  else await q('INSERT INTO veiculos (placa, modelo, tipo, km, ativo) VALUES ($1,$2,$3,$4,$5)', v);
+  res.json({ ok: true });
+}));
+router.post('/itens', ESTOQUE, wrap(async (req, res) => {
+  const b = req.body || {};
+  if (!txt(b.descricao)) throw erro(400, 'Informe a descrição do item');
+  const v = [txt(b.codigo, 40) || null, txt(b.descricao, 200), txt(b.unidade, 10) || 'un', txt(b.local, 40), naoNeg(b.minimo, 'Mínimo'), b.ativo !== false];
+  if (b.id) { await q('UPDATE itens SET codigo=$1, descricao=$2, unidade=$3, local=$4, minimo=$5, ativo=$6 WHERE id=$7', [...v, inteiro(b.id, 'Item')]); return res.json({ ok: true }); }
+  // item novo pode nascer com o saldo que já está na prateleira
+  const saldo = naoNeg(b.saldo, 'Saldo inicial'), custo = naoNeg(b.custo, 'Custo');
+  await transacao(async (c) => {
+    const id = (await c.query('INSERT INTO itens (codigo, descricao, unidade, local, minimo, ativo) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id', v)).rows[0].id;
+    if (saldo > 0) await movimentar(c, { item: id, tipo: 'entrada', qtd: saldo, custo, motivo: 'Saldo inicial', usuario: req.user.nome });
+  });
+  res.json({ ok: true });
+}));
+router.get('/usuarios', so(), wrap(async (_req, res) => res.json((await q('SELECT id, username, nome, perfil, ativo FROM usuarios ORDER BY nome')).rows)));
+router.post('/usuarios', so(), wrap(async (req, res) => {
+  const b = req.body || {}, perfil = um(b.perfil, ['admin', 'encarregado', 'almoxarife', 'mecanico'], null);
+  if (!txt(b.nome) || !perfil) throw erro(400, 'Informe nome e perfil');
+  if (b.senha && String(b.senha).length < 8) throw erro(400, 'A senha precisa de 8 caracteres ou mais');
+  if (b.id) {
+    const id = inteiro(b.id, 'Usuário');
+    if (id === req.user.id && (perfil !== 'admin' || b.ativo === false)) throw erro(400, 'Você não pode tirar o próprio acesso de administrador');
+    await q('UPDATE usuarios SET nome=$2, perfil=$3, ativo=$4 WHERE id=$1', [id, txt(b.nome, 80), perfil, b.ativo !== false]);
+    if (b.senha) await q('UPDATE usuarios SET senha_hash=$2 WHERE id=$1', [id, await auth.hashSenha(String(b.senha))]);
+    if (b.senha || b.ativo === false) await q('DELETE FROM sessoes WHERE usuario_id=$1', [id]);
+  } else {
+    if (!txt(b.username) || !b.senha) throw erro(400, 'Informe usuário e senha');
+    await q('INSERT INTO usuarios (username, nome, perfil, senha_hash) VALUES ($1,$2,$3,$4)', [txt(b.username, 60).toLowerCase(), txt(b.nome, 80), perfil, await auth.hashSenha(String(b.senha))]);
+  }
+  res.json({ ok: true });
+}));
+
+// ---------- estoque ----------
+async function movimentar(c, { item, tipo, qtd, custo, os, pedido, motivo, usuario }) {
+  const i = (await c.query('SELECT saldo, custo_medio, descricao FROM itens WHERE id = $1 FOR UPDATE', [item])).rows[0];
+  if (!i) throw erro(404, 'Item não encontrado');
+  const delta = tipo === 'saida' ? -qtd : qtd;
+  const saldo = Math.round((i.saldo + delta) * 1000) / 1000;
+  if (saldo < 0) throw erro(409, `Sem estoque de ${i.descricao}: há ${i.saldo}`);
+  let medio = i.custo_medio;
+  if (tipo === 'entrada' && custo > 0) medio = saldo > 0 ? (i.saldo * i.custo_medio + qtd * custo) / saldo : custo;
+  const unit = tipo === 'entrada' ? (custo || i.custo_medio) : i.custo_medio;
+  await c.query('UPDATE itens SET saldo = $2, custo_medio = $3 WHERE id = $1', [item, saldo, medio]);
+  await c.query('INSERT INTO movimentos (item_id, tipo, qtd, custo_unit, saldo_depois, os_id, pedido_id, motivo, usuario) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)',
+    [item, tipo, delta, unit, saldo, os || null, pedido || null, motivo || null, usuario]);
+  return unit;
+}
+router.get('/movimentos', BALCAO, wrap(async (_req, res) => res.json((await q(`SELECT m.*, i.descricao, i.unidade FROM movimentos m JOIN itens i ON i.id = m.item_id ORDER BY m.id DESC LIMIT 100`)).rows)));
+router.post('/movimentos', ESTOQUE, wrap(async (req, res) => {
+  const b = req.body || {}, tipo = um(b.tipo, ['entrada', 'saida', 'ajuste'], null), motivo = txt(b.motivo, 200);
+  if (!tipo) throw erro(400, 'Informe o tipo');
+  if (!motivo) throw erro(400, 'Informe o motivo');
+  const item = inteiro(b.item_id, 'Item');
+  let qtd;
+  if (tipo === 'ajuste') { qtd = num(b.qtd); if (!qtd) throw erro(400, 'Ajuste: informe a diferença (ex.: -2 ou 3)'); } else qtd = positivo(b.qtd, 'Quantidade');
+  await transacao((c) => movimentar(c, { item, tipo, qtd, custo: naoNeg(b.custo, 'Custo'), motivo, usuario: req.user.nome }));
+  res.json({ ok: true });
+}));
+
+// ---------- ordens de serviço ----------
+async function criarPedido(c, { os, solicitante, itens }) {
+  const id = (await c.query('INSERT INTO pedidos (ref, os_id, solicitante) VALUES ($1,$2,$3) RETURNING id', [crypto.randomUUID(), os || null, solicitante])).rows[0].id;
+  for (const i of itens) await c.query('INSERT INTO pedido_itens (pedido_id, item_id, os_item_id, descricao, unidade, qtd) VALUES ($1,$2,$3,$4,$5,$6)', [id, i.item_id || null, i.os_item_id || null, i.descricao, i.unidade, i.qtd]);
+  return id;
+}
+// Cada peça: o que há no estoque fica reservado para baixa; o que falta vai para Compras
+async function incluirPecas(c, osId, pecas, solicitante) {
+  if (!Array.isArray(pecas) || pecas.length > 50) throw erro(400, 'Lista de peças inválida');
+  const comprar = [];
+  for (const p of pecas) {
+    const qtd = positivo(p && p.qtd, 'Quantidade');
+    let item = null;
+    if (p.item_id) {
+      item = (await c.query('SELECT id, descricao, unidade, saldo FROM itens WHERE id = $1 AND ativo FOR UPDATE', [inteiro(p.item_id, 'Item')])).rows[0];
+      if (!item) throw erro(400, 'Item não encontrado');
+    }
+    const descricao = item ? item.descricao : txt(p.descricao, 200), unidade = item ? item.unidade : txt(p.unidade, 10) || 'un';
+    if (!descricao) throw erro(400, 'Informe a peça');
+    let doEstoque = 0;
+    if (item) {
+      const reservado = (await c.query(`SELECT COALESCE(SUM(x.qtd),0) AS r FROM os_itens x JOIN ordens o ON o.id = x.os_id
+        WHERE x.item_id = $1 AND x.destino = 'estoque' AND x.baixado_em IS NULL AND NOT x.removido AND o.status <> 'cancelada'`, [item.id])).rows[0].r;
+      doEstoque = Math.max(0, Math.min(qtd, Math.round((item.saldo - reservado) * 1000) / 1000));
+    }
+    const inserir = async (destino, quantidade) => (await c.query('INSERT INTO os_itens (os_id, item_id, descricao, unidade, qtd, destino) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id',
+      [osId, item ? item.id : null, descricao, unidade, quantidade, destino])).rows[0].id;
+    if (doEstoque > 0) await inserir('estoque', doEstoque);
+    const falta = Math.round((qtd - doEstoque) * 1000) / 1000;
+    if (falta > 0) comprar.push({ item_id: item && item.id, os_item_id: await inserir('compra', falta), descricao, unidade, qtd: falta });
+  }
+  if (comprar.length) {
+    const pid = await criarPedido(c, { os: osId, solicitante, itens: comprar });
+    await c.query('UPDATE os_itens SET pedido_id = $1 WHERE id = ANY($2)', [pid, comprar.map((x) => x.os_item_id)]);
+  }
+  return comprar.length;
+}
+const osAberta = async (c, id) => {
+  const o = (await c.query('SELECT * FROM ordens WHERE id = $1 FOR UPDATE', [id])).rows[0];
+  if (!o) throw erro(404, 'OS não encontrada');
+  if (['concluida', 'cancelada'].includes(o.status)) throw erro(409, 'Esta OS já foi encerrada');
+  return o;
+};
+
+const LISTA_OS = `SELECT o.*, v.placa, v.modelo, u.nome AS responsavel,
+    (SELECT p.etapa FROM pedidos p WHERE p.os_id = o.id AND p.entrada_em IS NULL AND p.etapa <> 'cancelado' ORDER BY p.id DESC LIMIT 1) AS etapa_compra,
+    EXISTS (SELECT 1 FROM os_tempos t WHERE t.os_id = o.id AND t.fim IS NULL) AS rodando,
+    COALESCE((SELECT SUM(x.qtd * x.custo_unit) FROM os_itens x WHERE x.os_id = o.id AND x.baixado_em IS NOT NULL), 0)::float AS custo
+  FROM ordens o JOIN veiculos v ON v.id = o.veiculo_id LEFT JOIN usuarios u ON u.id = o.responsavel_id`;
+const ORDEM = `ORDER BY (o.status IN ('concluida','cancelada')), CASE o.prioridade WHEN 'urgente' THEN 0 WHEN 'alta' THEN 1 ELSE 2 END, o.id DESC`;
+
+router.get('/os', wrap(async (req, res) => {
+  const minhas = req.user.perfil === 'mecanico' || req.query.minhas === '1';
+  const r = minhas
+    ? await q(`${LISTA_OS} WHERE o.status IN ('aberta','execucao') AND (o.responsavel_id = $1 OR o.responsavel_id IS NULL) ${ORDEM}`, [req.user.id])
+    : await q(`${LISTA_OS} ${ORDEM} LIMIT 500`);
+  res.json(r.rows);
+}));
+router.get('/os/:id', wrap(async (req, res) => {
+  const id = inteiro(req.params.id, 'OS');
+  const o = (await q(`${LISTA_OS} WHERE o.id = $1`, [id])).rows[0];
+  if (!o) throw erro(404, 'OS não encontrada');
+  const [itens, tempos, pedidos, fotos] = await Promise.all([
+    q('SELECT x.*, i.saldo FROM os_itens x LEFT JOIN itens i ON i.id = x.item_id WHERE x.os_id = $1 AND NOT x.removido ORDER BY x.id', [id]),
+    q('SELECT t.inicio, t.fim, t.usuario_id, u.nome FROM os_tempos t JOIN usuarios u ON u.id = t.usuario_id WHERE t.os_id = $1 ORDER BY t.id', [id]),
+    q('SELECT id, numero_compras, etapa, fornecedor, erro, entrada_em, entrada_parcial, criado_em FROM pedidos WHERE os_id = $1 ORDER BY id', [id]),
+    q('SELECT id, enviado_por FROM os_fotos WHERE os_id = $1 ORDER BY id', [id]),
+  ]);
+  res.json({ ...o, itens: itens.rows, tempos: tempos.rows, pedidos: pedidos.rows, fotos: fotos.rows });
+}));
+router.post('/os', wrap(async (req, res) => {
+  const b = req.body || {};
+  const tipo = um(b.tipo, ['oleo', 'preventiva', 'corretiva', 'pneu'], null), descricao = txt(b.descricao, 2000);
+  if (!tipo) throw erro(400, 'Escolha o tipo da OS');
+  if (!descricao) throw erro(400, 'Descreva o serviço ou o defeito');
+  const veiculo = inteiro(b.veiculo_id, 'Veículo');
+  const km = b.km === '' || b.km == null ? null : Math.round(naoNeg(b.km, 'Km'));
+  // mecânico abre para si; a chefia escolhe o responsável
+  const resp = req.user.perfil === 'mecanico' ? req.user.id : b.responsavel_id ? inteiro(b.responsavel_id, 'Responsável') : null;
+  const id = await transacao(async (c) => {
+    if (!(await c.query('SELECT 1 FROM veiculos WHERE id = $1 AND ativo', [veiculo])).rows[0]) throw erro(400, 'Veículo não encontrado');
+    const os = (await c.query(`INSERT INTO ordens (tipo, veiculo_id, km, responsavel_id, prioridade, parado, descricao, aberta_por) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+      [tipo, veiculo, km, resp, um(b.prioridade, ['normal', 'alta', 'urgente'], 'normal'), !!b.parado, descricao, req.user.nome])).rows[0].id;
+    if (km) await c.query('UPDATE veiculos SET km = GREATEST(km, $2) WHERE id = $1', [veiculo, km]);
+    await incluirPecas(c, os, b.pecas || [], req.user.nome);
+    return os;
+  });
+  await sincronizarAgora();
+  res.json({ ok: true, id });
+}));
+router.post('/os/:id/pecas', wrap(async (req, res) => {
+  const id = inteiro(req.params.id, 'OS');
+  await transacao(async (c) => { await osAberta(c, id); await incluirPecas(c, id, (req.body || {}).pecas, req.user.nome); });
+  await sincronizarAgora();
+  res.json({ ok: true });
+}));
+router.delete('/os/:id/pecas/:item', BALCAO, wrap(async (req, res) => {
+  const id = inteiro(req.params.id, 'OS');
+  await transacao(async (c) => {
+    await osAberta(c, id);
+    const r = await c.query("UPDATE os_itens SET removido = TRUE WHERE id = $1 AND os_id = $2 AND destino = 'estoque' AND baixado_em IS NULL", [inteiro(req.params.item, 'Peça'), id]);
+    if (!r.rowCount) throw erro(409, 'Só dá para retirar peça do estoque que ainda não foi baixada');
+  });
+  res.json({ ok: true });
+}));
+// Baixa: a peça sai do estoque e entra no custo da OS
+router.post('/os/:id/pecas/:item/baixa', ESTOQUE, wrap(async (req, res) => {
+  const id = inteiro(req.params.id, 'OS'), linha = inteiro(req.params.item, 'Peça');
+  await transacao(async (c) => {
+    await osAberta(c, id);
+    const x = (await c.query("SELECT * FROM os_itens WHERE id = $1 AND os_id = $2 AND destino = 'estoque' AND baixado_em IS NULL AND NOT removido FOR UPDATE", [linha, id])).rows[0];
+    if (!x) throw erro(409, 'Esta peça já foi baixada ou não está no estoque');
+    const custo = await movimentar(c, { item: x.item_id, tipo: 'saida', qtd: x.qtd, os: id, motivo: `OS ${id}`, usuario: req.user.nome });
+    await c.query('UPDATE os_itens SET baixado_em = now(), custo_unit = $2 WHERE id = $1', [linha, custo]);
+  });
+  res.json({ ok: true });
+}));
+const fecharTempos = (c, where, v) => c.query(`UPDATE os_tempos SET fim = now() WHERE fim IS NULL AND ${where}`, [v]);
+router.post('/os/:id/acao', wrap(async (req, res) => {
+  const id = inteiro(req.params.id, 'OS'), acao = (req.body || {}).acao, u = req.user;
+  await transacao(async (c) => {
+    const o = await osAberta(c, id);
+    const meu = u.perfil !== 'mecanico' || !o.responsavel_id || o.responsavel_id === u.id;
+    if (!meu) throw erro(403, 'Esta OS é de outra pessoa');
+    if (acao === 'iniciar') {
+      await fecharTempos(c, 'usuario_id = $1', u.id); // uma OS por vez
+      await c.query('INSERT INTO os_tempos (os_id, usuario_id) VALUES ($1,$2)', [id, u.id]);
+      await c.query("UPDATE ordens SET status = 'execucao', responsavel_id = COALESCE(responsavel_id, $2) WHERE id = $1", [id, u.id]);
+    } else if (acao === 'pausar') {
+      await c.query('UPDATE os_tempos SET fim = now() WHERE fim IS NULL AND os_id = $1 AND usuario_id = $2', [id, u.id]);
+    } else if (acao === 'concluir') {
+      const falta = (await c.query(`SELECT COUNT(*)::int AS n FROM os_itens x LEFT JOIN pedidos p ON p.id = x.pedido_id
+        WHERE x.os_id = $1 AND NOT x.removido AND x.baixado_em IS NULL AND (x.destino = 'estoque' OR x.pedido_id IS NULL OR (p.entrada_em IS NULL AND p.etapa <> 'cancelado'))`, [id])).rows[0].n;
+      if (falta) throw erro(409, `Há ${falta} peça(s) sem baixa ou ainda em compra`);
+      await fecharTempos(c, 'os_id = $1', id);
+      await c.query("UPDATE ordens SET status = 'concluida', parado = FALSE, concluida_em = now(), solucao = $2 WHERE id = $1", [id, txt((req.body || {}).solucao, 2000)]);
+    } else if (acao === 'cancelar') {
+      if (!['admin', 'encarregado'].includes(u.perfil)) throw erro(403, 'Só o encarregado cancela OS');
+      if ((await c.query('SELECT 1 FROM os_itens WHERE os_id = $1 AND baixado_em IS NOT NULL', [id])).rows[0]) throw erro(409, 'Há peça já baixada nesta OS');
+      await fecharTempos(c, 'os_id = $1', id);
+      await c.query("UPDATE ordens SET status = 'cancelada', parado = FALSE, concluida_em = now() WHERE id = $1", [id]);
+    } else throw erro(400, 'Ação desconhecida');
+  });
+  res.json({ ok: true });
+}));
+router.post('/os/:id/fotos', express.raw({ type: ['image/jpeg', 'image/png'], limit: '6mb' }), wrap(async (req, res) => {
+  const id = inteiro(req.params.id, 'OS'), b = req.body;
+  const tipo = Buffer.isBuffer(b) && b[0] === 0xff && b[1] === 0xd8 ? 'image/jpeg' : Buffer.isBuffer(b) && b.slice(1, 4).toString() === 'PNG' ? 'image/png' : null;
+  if (!tipo) throw erro(400, 'Envie uma foto JPG ou PNG');
+  await transacao(async (c) => {
+    await osAberta(c, id);
+    if ((await c.query('SELECT COUNT(*)::int AS n FROM os_fotos WHERE os_id = $1', [id])).rows[0].n >= 10) throw erro(400, 'Máximo de 10 fotos por OS');
+    await c.query('INSERT INTO os_fotos (os_id, mimetype, conteudo, enviado_por) VALUES ($1,$2,$3,$4)', [id, tipo, b, req.user.nome]);
+  });
+  res.json({ ok: true });
+}));
+router.get('/fotos/:id', wrap(async (req, res) => {
+  const f = (await q('SELECT mimetype, conteudo FROM os_fotos WHERE id = $1', [inteiro(req.params.id, 'Foto')])).rows[0];
+  if (!f) throw erro(404, 'Foto não encontrada');
+  res.type(f.mimetype).send(f.conteudo);
+}));
+
+// ---------- pedidos de compra ----------
+router.get('/pedidos', BALCAO, wrap(async (_req, res) => {
+  await sincronizarAgora();
+  res.json((await q(`SELECT p.*, v.placa,
+      (SELECT json_agg(json_build_object('id', i.id, 'descricao', i.descricao, 'unidade', i.unidade, 'qtd', i.qtd, 'qtd_recebida', i.qtd_recebida) ORDER BY i.id) FROM pedido_itens i WHERE i.pedido_id = p.id) AS itens
+    FROM pedidos p LEFT JOIN ordens o ON o.id = p.os_id LEFT JOIN veiculos v ON v.id = o.veiculo_id ORDER BY (p.entrada_em IS NOT NULL OR p.etapa = 'cancelado'), p.id DESC LIMIT 200`)).rows);
+}));
+router.post('/pedidos', ESTOQUE, wrap(async (req, res) => {
+  const lista = (req.body || {}).itens;
+  if (!Array.isArray(lista) || !lista.length || lista.length > 50) throw erro(400, 'Informe os itens');
+  await transacao(async (c) => {
+    const itens = [];
+    for (const p of lista) {
+      const qtd = positivo(p && p.qtd, 'Quantidade');
+      const i = p.item_id ? (await c.query('SELECT id, descricao, unidade FROM itens WHERE id = $1', [inteiro(p.item_id, 'Item')])).rows[0] : null;
+      if (p.item_id && !i) throw erro(400, 'Item não encontrado');
+      const descricao = i ? i.descricao : txt(p.descricao, 200);
+      if (!descricao) throw erro(400, 'Informe o item');
+      itens.push({ item_id: i && i.id, descricao, unidade: i ? i.unidade : txt(p.unidade, 10) || 'un', qtd });
+    }
+    await criarPedido(c, { solicitante: req.user.nome, itens });
+  });
+  await sincronizarAgora();
+  res.json({ ok: true });
+}));
+// Conferência: o que chegou entra no estoque; a peça de uma OS fica pronta para baixa
+router.post('/pedidos/:id/entrada', ESTOQUE, wrap(async (req, res) => {
+  const id = inteiro(req.params.id, 'Pedido'), lista = (req.body || {}).itens;
+  if (!Array.isArray(lista)) throw erro(400, 'Informe o que chegou');
+  await transacao(async (c) => {
+    const p = (await c.query('SELECT * FROM pedidos WHERE id = $1 FOR UPDATE', [id])).rows[0];
+    if (!p) throw erro(404, 'Pedido não encontrado');
+    if (p.entrada_em) throw erro(409, 'A entrada deste pedido já foi feita');
+    if (!['entrega', 'recebido'].includes(p.etapa)) throw erro(409, 'O pedido ainda não foi aprovado no Compras');
+    const linhas = (await c.query('SELECT * FROM pedido_itens WHERE pedido_id = $1 ORDER BY id', [id])).rows;
+    let parcial = false, total = 0;
+    for (const l of linhas) {
+      const chegou = lista.find((x) => Number(x.id) === l.id) || {};
+      const qtd = naoNeg(chegou.qtd, l.descricao), custo = naoNeg(chegou.custo, 'Custo');
+      if (qtd < l.qtd) parcial = true;
+      total += qtd;
+      let item = l.item_id;
+      // peça que ainda não existia no estoque é cadastrada agora
+      if (!item && qtd > 0) item = (await c.query('INSERT INTO itens (descricao, unidade) VALUES ($1,$2) RETURNING id', [l.descricao, l.unidade])).rows[0].id;
+      if (qtd > 0) await movimentar(c, { item, tipo: 'entrada', qtd, custo, pedido: id, os: p.os_id, motivo: `Pedido ${p.numero_compras}`, usuario: req.user.nome });
+      await c.query('UPDATE pedido_itens SET qtd_recebida = $2, item_id = $3 WHERE id = $1', [l.id, qtd, item]);
+      if (l.os_item_id) {
+        if (!qtd) await c.query('UPDATE os_itens SET pedido_id = NULL WHERE id = $1', [l.os_item_id]); // não veio: fica pendente na OS
+        const os = (await c.query('SELECT o.status FROM ordens o JOIN os_itens x ON x.os_id = o.id WHERE x.id = $1', [l.os_item_id])).rows[0];
+        const usa = Math.min(qtd, l.qtd), resta = Math.round((l.qtd - usa) * 1000) / 1000;
+        if (usa > 0 && os.status !== 'cancelada') {
+          await c.query("UPDATE os_itens SET destino = 'estoque', qtd = $2, item_id = $3 WHERE id = $1", [l.os_item_id, usa, item]);
+          // o que não veio continua aparecendo na OS como pendência de compra
+          if (resta > 0) await c.query(`INSERT INTO os_itens (os_id, item_id, descricao, unidade, qtd, destino)
+                                        SELECT os_id, $2, descricao, unidade, $3, 'compra' FROM os_itens WHERE id = $1`, [l.os_item_id, item, resta]);
+        }
+      }
+    }
+    if (!total) throw erro(400, 'Informe a quantidade que chegou');
+    await c.query('UPDATE pedidos SET entrada_em = now(), entrada_por = $2, entrada_parcial = $3 WHERE id = $1', [id, req.user.nome, parcial]);
+  });
+  await sincronizarAgora();
+  res.json({ ok: true });
+}));
+// Pedir de novo uma peça que ficou pendente (entrega parcial ou pedido recusado)
+router.post('/os/:id/repedir', BALCAO, wrap(async (req, res) => {
+  const id = inteiro(req.params.id, 'OS');
+  await transacao(async (c) => {
+    await osAberta(c, id);
+    const soltas = (await c.query(`SELECT x.* FROM os_itens x LEFT JOIN pedidos p ON p.id = x.pedido_id
+      WHERE x.os_id = $1 AND x.destino = 'compra' AND NOT x.removido AND (x.pedido_id IS NULL OR p.etapa = 'cancelado')`, [id])).rows;
+    if (!soltas.length) throw erro(409, 'Não há peça pendente para pedir de novo');
+    const pid = await criarPedido(c, { os: id, solicitante: req.user.nome, itens: soltas.map((x) => ({ item_id: x.item_id, os_item_id: x.id, descricao: x.descricao, unidade: x.unidade, qtd: x.qtd })) });
+    await c.query('UPDATE os_itens SET pedido_id = $1 WHERE id = ANY($2)', [pid, soltas.map((x) => x.id)]);
+  });
+  await sincronizarAgora();
+  res.json({ ok: true });
+}));
+
+// ---------- painel ----------
+router.get('/painel', BALCAO, wrap(async (_req, res) => {
+  const [ind, agora, custo, baixo, compras] = await Promise.all([
+    q(`SELECT (SELECT COUNT(DISTINCT veiculo_id)::int FROM ordens WHERE parado AND status IN ('aberta','execucao')) AS parados,
+              (SELECT COUNT(*)::int FROM ordens WHERE status IN ('aberta','execucao')) AS abertas,
+              (SELECT COUNT(*)::int FROM itens WHERE ativo AND minimo > 0 AND saldo < minimo) AS abaixo,
+              (SELECT COUNT(*)::int FROM pedidos WHERE entrada_em IS NULL AND etapa <> 'cancelado') AS em_compra`),
+    q(`${LISTA_OS} WHERE o.status IN ('aberta','execucao') ${ORDEM} LIMIT 30`),
+    q(`SELECT o.tipo, SUM(x.qtd * x.custo_unit)::float AS total FROM os_itens x JOIN ordens o ON o.id = x.os_id
+        WHERE x.baixado_em >= date_trunc('month', now() AT TIME ZONE 'America/Sao_Paulo') AT TIME ZONE 'America/Sao_Paulo' GROUP BY o.tipo`),
+    q('SELECT descricao, saldo, minimo, unidade FROM itens WHERE ativo AND minimo > 0 AND saldo < minimo ORDER BY saldo / minimo LIMIT 8'),
+    q("SELECT id, numero_compras, etapa, erro FROM pedidos WHERE entrada_em IS NULL AND etapa IN ('entrega','recebido','enviando','cancelado') AND (etapa <> 'cancelado' OR criado_em > now() - interval '15 days') ORDER BY id LIMIT 8"),
+  ]);
+  res.json({ ...ind.rows[0], agora: agora.rows, custo: custo.rows, baixo: baixo.rows, compras: compras.rows });
+}));
+
+module.exports = router;

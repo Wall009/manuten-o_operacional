@@ -1,0 +1,10 @@
+{
+  "name": "oficina-aa",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Oficina, borracharia e almoxarifado - Grupo AA Alternativa",
+  "main": "server/index.js",
+  "scripts": { "start": "node server/index.js", "test": "node test/oficina.test.js" },
+  "engines": { "node": ">=18" },
+  "dependencies": { "express": "^4.21.2", "pg": "^8.13.1" }
+}

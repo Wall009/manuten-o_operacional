@@ -4,7 +4,7 @@
 const ExcelJS = require('exceljs');
 const { identificacao, EXTRAS } = require('./veiculo');
 
-const MAX = 2000;
+const MAX = 20000;
 const erro = (msg) => Object.assign(new Error(msg), { status: 400 });
 const limpo = (v, max = 200) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 const chave = (v) => limpo(v).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
@@ -16,7 +16,7 @@ const CAMPOS = {
     ['modelo', 'Marca / modelo', /(modelo|marca)/], ['km', 'Km atual', /(^km|quilometr|hodometro)/], ['empresa', 'Empresa', /(empresa|proprietari)/],
     ['setor', 'Setor', /(setor|area|departamento|local)/], ['ano', 'Ano', /^ano/], ['cor', 'Cor', /^cor$/], ['chassi', 'Chassi', /chassi/],
     ['renavam', 'Renavam', /renavam/], ['motor', 'Motor', /motor/], ['obs', 'Observação', /^obs/]],
-  itens: [['codigo', 'Código', /^(cod|referencia|sku)/], ['descricao', 'Descrição', /(descri|^item$|^peca|produto|material|^nome)/],
+  itens: [['categoria', 'Categoria', /(plano de produto|categoria|^grupo|familia)/], ['almox', 'Almoxarifado', /^(almox|deposito)/], ['codigo', 'Código', /^(cod|referencia|sku)/], ['descricao', 'Descrição', /(descri|^item$|^peca|produto|material|^nome)/],
     ['unidade', 'Unidade', /^(un|und|unid)/], ['local', 'Local na prateleira', /(local|prateleira|posicao|endereco)/],
     ['saldo', 'Saldo atual', /(saldo|quantidade|^qtd|^qtde|estoque atual|^estoque$)/], ['minimo', 'Estoque mínimo', /(minim)/],
     ['custo', 'Custo unitário', /(custo|valor|preco)/]],
@@ -26,6 +26,9 @@ function celula(c) {
   const v = c.value;
   if (v == null) return '';
   if (v instanceof Date) return v.toISOString().slice(0, 10);
+  // número de verdade vira formato brasileiro, para o ponto não ser lido como milhar
+  if (typeof v === 'number') return String(v).replace('.', ',');
+  if (typeof v?.result === 'number') return String(v.result).replace('.', ',');
   if (typeof v === 'object') return String(v.result ?? (v.richText ? v.richText.map((x) => x.text).join('') : v.text ?? ''));
   return String(v);
 }
@@ -35,10 +38,11 @@ async function lerXlsx(buffer) {
   const ws = wb.worksheets.find((w) => w.actualRowCount > 0);
   if (!ws) throw erro('A planilha está vazia');
   if (ws.actualRowCount > MAX) throw erro(`A planilha tem mais de ${MAX} linhas`);
-  const linhas = [];
+  // columnCount percorre a planilha inteira: calcular uma vez só
+  const linhas = [], colunas = Math.min(ws.columnCount, 40);
   ws.eachRow((row) => {
     const l = [];
-    for (let i = 1; i <= Math.min(ws.columnCount, 40); i++) l.push(limpo(celula(row.getCell(i))));
+    for (let i = 1; i <= colunas; i++) l.push(limpo(celula(row.getCell(i))));
     if (l.some(Boolean)) linhas.push(l);
   });
   return linhas;
@@ -82,7 +86,9 @@ function adivinharVeiculos(dados) {
 const numero = (v) => {
   let t = String(v ?? '').replace(/[R$\s]/g, '');
   if (!t || t === '-') return 0;
+  // 6.821 = seis mil oitocentos e vinte e um; 2,000 = dois
   if (t.includes(',')) t = t.replace(/\./g, '').replace(',', '.');
+  else if (/^\d{1,3}(\.\d{3})+$/.test(t)) t = t.replace(/\./g, '');
   const n = Number(t);
   return Number.isFinite(n) && n >= 0 && n <= 1e8 ? n : null;
 };
@@ -120,16 +126,47 @@ function analisar(tipo, dados, mapa, existentes) {
   }
   if (mapa.descricao === undefined || mapa.descricao === '') return [];
   const cods = new Set(existentes.map((i) => chave(i.codigo)).filter(Boolean)), nomes = new Set(existentes.map((i) => chave(i.descricao)));
-  return dados.map((l, n) => {
-    const r = { linha: n + 1, codigo: pega(l, 'codigo', 40), descricao: pega(l, 'descricao', 200), unidade: pega(l, 'unidade', 10).toLowerCase().replace(/^l$/, 'L') || 'un', local: pega(l, 'local', 40),
-      saldo: numero(pega(l, 'saldo')), minimo: numero(pega(l, 'minimo')), custo: numero(pega(l, 'custo')) };
-    if (!r.descricao) return { ...r, situacao: 'erro', motivo: 'sem descrição' };
-    if ([r.saldo, r.minimo, r.custo].includes(null)) return { ...r, situacao: 'erro', motivo: 'número inválido em saldo, mínimo ou custo' };
+  // um produto pode vir em várias linhas, uma por almoxarifado: vira um registro só
+  const grupos = new Map(), lista = [];
+  dados.forEach((l, n) => {
+    const r = { linha: n + 1, codigo: pega(l, 'codigo', 40), descricao: pega(l, 'descricao', 200), categoria: categoria(pega(l, 'categoria', 60)), unidade: unidade(pega(l, 'unidade', 20)), local: pega(l, 'local', 40),
+      saldo: numero(pega(l, 'saldo')), minimo: numero(pega(l, 'minimo')), custo: numero(pega(l, 'custo')), almox: pega(l, 'almox', 60), saldos: {} };
+    if (!r.descricao) return lista.push({ ...r, situacao: 'erro', motivo: 'sem descrição' });
+    if ([r.saldo, r.minimo, r.custo].includes(null)) return lista.push({ ...r, situacao: 'erro', motivo: 'número inválido em saldo, mínimo ou custo' });
     // com código, o código identifica a peça; sem código, a descrição
-    const k = r.codigo ? chave(r.codigo) : chave(r.descricao), conjunto = r.codigo ? cods : nomes;
-    if (conjunto.has(k)) return { ...r, situacao: 'repetido', motivo: 'já cadastrado' };
-    conjunto.add(k); if (r.codigo) nomes.add(chave(r.descricao));
-    return { ...r, situacao: 'novo' };
+    const k = r.codigo ? `c:${chave(r.codigo)}` : `d:${chave(r.descricao)}`, a = chaveAlmox(r.almox), g = grupos.get(k);
+    if (g) {
+      if (!r.almox || g.vistos.has(a)) return lista.push({ ...r, situacao: 'repetido', motivo: 'repetido na planilha' });
+      g.vistos.add(a); g.r.saldos[r.almox] = r.saldo; g.r.saldo = Math.round((g.r.saldo + r.saldo) * 1000) / 1000;
+      return;
+    }
+    const existe = r.codigo ? cods.has(chave(r.codigo)) : nomes.has(chave(r.descricao));
+    r.saldos[r.almox] = r.saldo;
+    const reg = { ...r, situacao: existe ? 'repetido' : 'novo', ...(existe ? { motivo: 'já cadastrado' } : {}) };
+    grupos.set(k, { r: reg, vistos: new Set([a]) });
+    lista.push(reg);
   });
+  return lista;
 }
-module.exports = { CAMPOS, lerXlsx, lerTexto, sugerir, analisar };
+// "JCB ALMOXARIFADO" e "JCB" são o mesmo lugar
+const chaveAlmox = (v) => chave(v).replace(/\balmoxarifado\b/g, '').trim();
+const UNIDADES = [[/^unidade|^und?$|^un\b/, 'un'], [/^pec/, 'pç'], [/^caixa/, 'cx'], [/^metro/, 'm'], [/^litro|^l$/, 'L'], [/^pacote/, 'pct'], [/^quilo|^kg/, 'kg'], [/^jogo/, 'jg'], [/^mililitro|^ml/, 'ml']];
+const unidade = (v) => (!v ? 'un' : (UNIDADES.find(([re]) => re.test(chave(v))) || [])[1] || v.toLowerCase().slice(0, 10));
+const ACENTOS = { mecanica: 'Mecânica', eletrica: 'Elétrica' };
+const categoria = (v) => (v ? ACENTOS[chave(v)] || v.charAt(0).toUpperCase() + v.slice(1).toLowerCase().replace(/\bjcb\b/g, 'JCB') : '');
+
+// números para conferir antes de gravar
+function resumir(regs, linhas) {
+  const bons = regs.filter((r) => r.situacao !== 'erro'), almox = new Map(), nomes = new Map();
+  for (const r of bons) {
+    for (const [a, q] of Object.entries(r.saldos)) {
+      const x = almox.get(a) || { nome: a, produtos: 0, quantidade: 0 };
+      if (q > 0) { x.produtos++; x.quantidade = Math.round((x.quantidade + q) * 1000) / 1000; }
+      almox.set(a, x);
+    }
+    const k = chave(r.descricao); nomes.set(k, (nomes.get(k) || 0) + 1);
+  }
+  return { linhas, produtos: bons.length, comSaldo: bons.filter((r) => r.saldo > 0).length, categorias: new Set(bons.map((r) => r.categoria).filter(Boolean)).size,
+    nomesRepetidos: [...nomes.values()].filter((v) => v > 1).length, almox: [...almox.values()].filter((x) => x.nome).sort((a, b) => b.produtos - a.produtos) };
+}
+module.exports = { CAMPOS, lerXlsx, lerTexto, sugerir, analisar, resumir, chaveAlmox };

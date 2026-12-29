@@ -42,7 +42,8 @@ const url = (s) => `http://127.0.0.1:${s.address().port}`;
   await ok(of('POST', '/api/itens', { codigo: 'F1', descricao: 'Filtro de óleo', saldo: 3, custo: '40,00', minimo: 2 }));
   await ok(of('POST', '/api/usuarios', { username: 'mec', nome: 'Mecânico Teste', perfil: 'mecanico', senha: 'senha-mec-123' }));
   let b = await ok(of('GET', '/api/base'));
-  const veiculo = b.veiculos[0].id, filtro = b.itens[0].id;
+  const veiculo = b.veiculos[0].id, filtro = (await ok(of('GET', '/api/itens'))).itens[0].id;
+  const [sup, jcb] = b.almoxarifados.map((a) => a.id);
 
   // OS com peça parcialmente em estoque e outra que não existe: o que falta vai para o Compras
   const { id } = await ok(of('POST', '/api/os', { tipo: 'oleo', veiculo_id: veiculo, km: 1500, descricao: 'Troca de óleo', parado: true,
@@ -104,8 +105,8 @@ const url = (s) => `http://127.0.0.1:${s.address().port}`;
   await ok(of('POST', `/api/os/${id}/acao`, { acao: 'concluir', solucao: 'ok' }));
   os = await ok(of('GET', `/api/os/${id}`));
   assert.equal(os.status, 'concluida'); assert.ok(os.custo > 200);
-  b = await ok(of('GET', '/api/base'));
-  assert.equal(b.itens.find((i) => i.id === filtro).saldo, 0);
+  const peca = async (id) => (await ok(of('GET', `/api/itens?id=${id}`))).itens[0];
+  assert.equal((await peca(filtro)).saldo, 0);
   assert.equal((await of('POST', '/api/movimentos', { item_id: filtro, tipo: 'saida', qtd: 1, motivo: 't' })).s, 409, 'não deixa saldo negativo');
   await ok(of('GET', '/api/painel'));
 
@@ -134,6 +135,28 @@ const url = (s) => `http://127.0.0.1:${s.address().port}`;
   assert.equal((await mec('POST', '/api/importar/veiculos', { texto: lista })).s, 403);
   assert.equal((await ok(of('GET', `/api/veiculos/${veiculo}/resumo?tipo=oleo`))).veiculo.placa, 'ABC1D23');
   assert.equal((await ok(of('GET', '/api/busca?q=ESC-0'))).veiculos.length, 2);
+
+  // almoxarifados: uma linha por lugar vira um produto só; ponto é milhar
+  const prods = 'Plano de Produtos\tAlmoxarifado\tCódigo\tProduto\tUnidade de Saída\tEstoque Atual\n'
+    + 'ABASTECIMENTO\tSUPRIMENTOS\t1689\tARLA 32\tLITRO(S)\t6.821\nABASTECIMENTO\tJCB ALMOXARIFADO\t1689\tARLA 32\tLITRO(S)\t2,000\nMECANICA\tALMOXARIFADO JOAO\t9\tPORCA\tUNIDADE(S)\t0,000';
+  const p = await ok(of('POST', '/api/importar/itens', { texto: prods }));
+  assert.deepEqual([p.contagem.novo, p.resumo.almox.map((a) => a.quantidade)], [2, [6821, 2, 0]]);
+  assert.equal((await ok(of('POST', '/api/importar/itens', { texto: prods, gravar: true }))).total, 2);
+  assert.equal((await ok(of('POST', '/api/importar/itens', { texto: prods, gravar: true }))).total, 0);
+  assert.equal((await ok(of('GET', '/api/base'))).almoxarifados.length, 4, 'não duplica almoxarifado');
+  const arla = (await ok(of('GET', '/api/itens?q=arla'))).itens[0];
+  assert.deepEqual([arla.saldo, arla.saldos[sup], arla.saldos[jcb], arla.unidade], [6823, 6821, 2, 'L']);
+  assert.equal((await of('POST', '/api/transferencias', { item_id: arla.id, de: jcb, para: sup, qtd: 3 })).s, 409);
+  await ok(of('POST', '/api/transferencias', { item_id: arla.id, de: sup, para: jcb, qtd: 10 }));
+  assert.deepEqual([(await peca(arla.id)).saldo, (await peca(arla.id)).saldos[jcb]], [6823, 12]);
+  assert.equal((await ok(of('GET', `/api/itens?almox=${jcb}&situacao=saldo`))).total, 1);
+  // a OS reserva e baixa do almoxarifado escolhido; o reservado não sai por transferência
+  const o2 = await ok(of('POST', '/api/os', { tipo: 'corretiva', veiculo_id: veiculo, descricao: 'x', pecas: [{ item_id: arla.id, almox_id: jcb, qtd: 12 }] }));
+  assert.equal((await of('POST', '/api/transferencias', { item_id: arla.id, de: jcb, para: sup, qtd: 1 })).s, 409);
+  const linha = (await ok(of('GET', `/api/os/${o2.id}`))).itens[0];
+  assert.equal(linha.almox, 'JCB');
+  await ok(of('POST', `/api/os/${o2.id}/pecas/${linha.id}/baixa`, {}));
+  assert.deepEqual([(await peca(arla.id)).saldos[jcb], (await peca(arla.id)).saldo], [0, 6811]);
 
   console.log('Oficina + Compras: ok');
   srvOf.close(); srvCc.close(); await dbo.pool.end(); await dbc.pool.end(); process.exit(0);

@@ -54,3 +54,21 @@ ALTER TABLE veiculos ADD COLUMN IF NOT EXISTS empresa TEXT, ADD COLUMN IF NOT EX
 -- guarda que o veículo ficou parado, mesmo depois de concluir a OS (indicador de tempo parado)
 ALTER TABLE ordens ADD COLUMN IF NOT EXISTS foi_parado BOOLEAN NOT NULL DEFAULT FALSE;
 UPDATE ordens SET foi_parado = TRUE WHERE parado AND NOT foi_parado;
+
+-- almoxarifados: cada um com seu saldo. itens.saldo continua sendo o total. O de id menor é o padrão.
+CREATE TABLE IF NOT EXISTS almoxarifados (id SERIAL PRIMARY KEY, nome TEXT NOT NULL UNIQUE);
+INSERT INTO almoxarifados (nome) SELECT x.n FROM (VALUES (1,'Suprimentos'),(2,'JCB'),(3,'João'),(4,'Ativos imobilizados')) x(o,n)
+  WHERE NOT EXISTS (SELECT 1 FROM almoxarifados) ORDER BY x.o;
+CREATE TABLE IF NOT EXISTS saldos (
+  item_id INT NOT NULL REFERENCES itens(id), almox_id INT NOT NULL REFERENCES almoxarifados(id),
+  saldo NUMERIC(12,3) NOT NULL DEFAULT 0 CHECK (saldo >= 0), PRIMARY KEY (item_id, almox_id));
+ALTER TABLE itens ADD COLUMN IF NOT EXISTS categoria TEXT;
+ALTER TABLE os_itens ADD COLUMN IF NOT EXISTS almox_id INT REFERENCES almoxarifados(id);
+ALTER TABLE movimentos ADD COLUMN IF NOT EXISTS almox_id INT REFERENCES almoxarifados(id);
+ALTER TABLE movimentos DROP CONSTRAINT IF EXISTS movimentos_tipo_check;
+ALTER TABLE movimentos ADD CONSTRAINT movimentos_tipo_check CHECK (tipo IN ('entrada','saida','ajuste','transferencia'));
+-- o que já existia antes dos almoxarifados fica no padrão
+INSERT INTO saldos (item_id, almox_id, saldo) SELECT i.id, (SELECT MIN(id) FROM almoxarifados), i.saldo FROM itens i
+  WHERE i.saldo > 0 AND NOT EXISTS (SELECT 1 FROM saldos s WHERE s.item_id = i.id);
+UPDATE os_itens SET almox_id = (SELECT MIN(id) FROM almoxarifados) WHERE almox_id IS NULL AND destino = 'estoque';
+CREATE INDEX IF NOT EXISTS os_itens_item ON os_itens (item_id);

@@ -23,3 +23,8 @@ Pneus por número de fogo, preventivas programadas, km pelo Chiptronic e aviso d
 Menu **Veículos e máquinas** ou **Almoxarifado** > **Importar planilha**: envie um `.xlsx` (ou cole as linhas copiadas do Excel),
 confira as colunas e a prévia, e confirme. Quem já está cadastrado não é duplicado nem alterado.
 Máquina sem placa recebe um código (`ESC-01`, `PC-01`, `EMP-01`, `REB-01`).
+
+## Almoxarifados
+
+Cada almoxarifado tem seu saldo (Suprimentos, JCB, João e Ativos imobilizados). A OS usa o Suprimentos por padrão, podendo trocar na peça.
+Há transferência entre eles. Na planilha de produtos, use uma linha por produto e almoxarifado; número com ponto (6.821) é lido como milhar.

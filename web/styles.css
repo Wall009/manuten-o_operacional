@@ -57,3 +57,11 @@ a.card{color:var(--texto);display:block}
 .abas .btn small{font-weight:400}
 .peca label.grande{flex:2 1 220px}
 td.nq{white-space:nowrap}
+.chassi{display:flex;flex-direction:column;align-items:center;gap:16px;padding:8px 0}
+.cabine{background:var(--lado);color:#fff;border-radius:10px 10px 4px 4px;padding:7px 36px;font-size:12px}
+.eixo{display:flex;flex-direction:column;align-items:center;gap:5px}.eixo>div{display:flex;align-items:center;gap:4px}.eixo i{width:clamp(16px,4vw,56px);height:8px;background:#9aaba1}
+.roda{width:56px;height:82px;border-radius:10px;border:4px solid #27342c;background:#27342c;color:#fff;font:12px/1.3 system-ui,sans-serif;cursor:pointer;padding:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
+.roda.vazia{background:#dfe5e1;border-color:#dfe5e1;color:var(--sub)}.roda.baixo{border-color:#e5483d}.roda.marcada{border-style:dashed;border-color:#c98500}.roda.sel{border-color:var(--claro);border-style:solid;box-shadow:0 0 0 3px #7ab42b66}
+.pneus-duas{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:14px;margin-top:10px;align-items:start}
+.ficha-pneu{background:var(--fundo);border-radius:10px;padding:14px}.ficha-pneu .linha{margin-bottom:10px}
+tr[data-pneu]{cursor:pointer}tr[data-pneu]:hover{background:#f0f6f2}#detalhe[hidden]{display:none}

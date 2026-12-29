@@ -72,3 +72,22 @@ INSERT INTO saldos (item_id, almox_id, saldo) SELECT i.id, (SELECT MIN(id) FROM 
   WHERE i.saldo > 0 AND NOT EXISTS (SELECT 1 FROM saldos s WHERE s.item_id = i.id);
 UPDATE os_itens SET almox_id = (SELECT MIN(id) FROM almoxarifados) WHERE almox_id IS NULL AND destino = 'estoque';
 CREATE INDEX IF NOT EXISTS os_itens_item ON os_itens (item_id);
+
+-- pneus controlados um a um pelo número de fogo
+ALTER TABLE veiculos ADD COLUMN IF NOT EXISTS pneus_config INT;
+CREATE TABLE IF NOT EXISTS pneus (
+  id SERIAL PRIMARY KEY, fogo TEXT NOT NULL UNIQUE, marca TEXT, medida TEXT,
+  situacao TEXT NOT NULL DEFAULT 'estoque' CHECK (situacao IN ('estoque','uso','conserto','recapagem','descartado')),
+  veiculo_id INT REFERENCES veiculos(id), posicao TEXT, sulco NUMERIC(5,1), recapagens INT NOT NULL DEFAULT 0,
+  km_rodado INT NOT NULL DEFAULT 0, km_instalado INT, custo NUMERIC(12,2) NOT NULL DEFAULT 0,
+  CHECK ((situacao = 'uso') = (veiculo_id IS NOT NULL AND posicao IS NOT NULL)));
+CREATE UNIQUE INDEX IF NOT EXISTS um_pneu_por_posicao ON pneus (veiculo_id, posicao) WHERE situacao = 'uso';
+-- serviço planejado na OS; o pneu só muda de lugar quando a OS é concluída
+CREATE TABLE IF NOT EXISTS os_pneus (
+  id SERIAL PRIMARY KEY, os_id INT NOT NULL REFERENCES ordens(id), posicao TEXT NOT NULL,
+  servico TEXT NOT NULL CHECK (servico IN ('trocar','rodizio','conserto','recapagem','descarte')),
+  sai_fogo TEXT, entra_fogo TEXT, destino TEXT, sulco NUMERIC(5,1), motivo TEXT, removido BOOLEAN NOT NULL DEFAULT FALSE);
+CREATE TABLE IF NOT EXISTS pneu_eventos (
+  id SERIAL PRIMARY KEY, pneu_id INT NOT NULL REFERENCES pneus(id), os_id INT REFERENCES ordens(id), tipo TEXT NOT NULL,
+  veiculo_id INT REFERENCES veiculos(id), posicao TEXT, km INT, sulco NUMERIC(5,1), detalhe TEXT, usuario TEXT NOT NULL,
+  criado_em TIMESTAMPTZ NOT NULL DEFAULT now());

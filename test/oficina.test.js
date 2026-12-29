@@ -158,6 +158,38 @@ const url = (s) => `http://127.0.0.1:${s.address().port}`;
   await ok(of('POST', `/api/os/${o2.id}/pecas/${linha.id}/baixa`, {}));
   assert.deepEqual([(await peca(arla.id)).saldos[jcb], (await peca(arla.id)).saldo], [0, 6811]);
 
+  // pneus: importar, serviço na OS e troca de lugar só ao concluir
+  const lp = 'Nº de fogo\tMarca\tMedida\tSituação\tPlaca\tPosição\tSulco\n0457\tPirelli\t295/80\tem uso\tABC1D23\tEixo 3 esquerdo externo\t3\n0433\t\t\t\tABC-1D23\t2EE\t7\n0512\t\t\testoque\t\t\t16\n0600\t\t\tem uso\tZZZ0000\t1E\t\n0601\t\t\tem uso\tABC1D23\t2EE\t';
+  const pp = await ok(of('POST', '/api/importar/pneus', { texto: lp }));
+  assert.deepEqual([pp.contagem.novo, pp.contagem.erro], [3, 2], JSON.stringify(pp.registros));
+  assert.equal((await ok(of('POST', '/api/importar/pneus', { texto: lp, gravar: true }))).total, 3);
+  const todos = async () => Object.fromEntries((await ok(of('GET', '/api/pneus'))).map((p) => [p.fogo, p]));
+  let t = await todos();
+  assert.deepEqual([t['0457'].posicao, t['0433'].posicao, t['0512'].situacao], ['3EE', '2EE', 'estoque']);
+  assert.equal((await of('POST', `/api/veiculos/${veiculo}/eixos`, { config: 6 })).s, 409, 'tem pneu no eixo 3');
+  const km = 2000;
+  assert.equal((await of('POST', '/api/os', { tipo: 'pneu', veiculo_id: veiculo, km, pneus: [{ posicao: '3EE', servico: 'trocar', entra: '9999' }] })).s, 400);
+  const op = await ok(of('POST', '/api/os', { tipo: 'pneu', veiculo_id: veiculo, km, pneus: [
+    { posicao: '3EE', servico: 'trocar', entra: '0512', sulco: '2,5', motivo: 'Desgaste' },
+    { posicao: '2EE', servico: 'rodizio', destino: '1E' },
+    { posicao: '1D', servico: 'recapagem', sai: '0700' }] }));
+  let dp = await ok(of('GET', `/api/os/${op.id}`));
+  assert.equal(dp.pneus.length, 3); assert.match(dp.descricao, /Trocar eixo 3/);
+  assert.equal((await todos())['0457'].situacao, 'uso', 'só muda ao concluir');
+  assert.equal((await of('POST', `/api/os/${op.id}/pneus`, { pneus: [{ posicao: '3EE', servico: 'conserto' }] })).s, 409);
+  await ok(of('POST', `/api/os/${op.id}/acao`, { acao: 'concluir' }));
+  t = await todos();
+  assert.deepEqual([t['0457'].situacao, t['0457'].sulco, t['0512'].posicao, t['0433'].posicao, t['0700'].situacao], ['estoque', 2.5, '3EE', '1E', 'recapagem']);
+  await ok(of('POST', `/api/pneus/${t['0700'].id}/acao`, { acao: 'voltou', custo: '450,00', sulco: 14 }));
+  t = await todos();
+  assert.deepEqual([t['0700'].situacao, t['0700'].recapagens, t['0700'].custo], ['estoque', 1, 450]);
+  // km rodado soma na retirada
+  const o3 = await ok(of('POST', '/api/os', { tipo: 'pneu', veiculo_id: veiculo, km: 2600, pneus: [{ posicao: '3EE', servico: 'trocar', entra: '0457' }] }));
+  await ok(of('POST', `/api/os/${o3.id}/acao`, { acao: 'concluir' }));
+  assert.equal((await todos())['0512'].km_rodado, 600);
+  assert.ok((await ok(of('GET', `/api/pneus/${(await todos())['0512'].id}`))).eventos.length >= 3);
+  assert.equal((await ok(of('GET', '/api/busca?q=0457'))).pneus.length, 1);
+
   console.log('Oficina + Compras: ok');
   srvOf.close(); srvCc.close(); await dbo.pool.end(); await dbc.pool.end(); process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

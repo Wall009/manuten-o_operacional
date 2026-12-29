@@ -3,6 +3,7 @@
 // sugere as colunas, mostra a prévia e só grava depois da confirmação.
 const ExcelJS = require('exceljs');
 const { identificacao, EXTRAS } = require('./veiculo');
+const { POSICOES, cabe, fogoDe } = require('./pneus');
 
 const MAX = 20000;
 const erro = (msg) => Object.assign(new Error(msg), { status: 400 });
@@ -12,6 +13,9 @@ const vazio = (v) => ['', '-', 'n/a', 'nao possui'].includes(chave(v));
 const valor = (v, max) => (vazio(v) ? '' : limpo(v, max));
 
 const CAMPOS = {
+  pneus: [['fogo', 'Nº de fogo', /(fogo|^pneu$|^numero|^n[º°o]\.? ?(de )?fogo)/], ['marca', 'Marca', /(marca|fabricante)/], ['medida', 'Medida', /(medida|dimensao|modelo)/],
+    ['situacao', 'Situação', /(situacao|status)/], ['placa', 'Placa ou código', /^(placa|veiculo|frota)/], ['posicao', 'Posição', /(posicao|eixo)/],
+    ['sulco', 'Sulco (mm)', /sulco/], ['recapagens', 'Recapagens', /recap/], ['custo', 'Custo', /(custo|valor|preco)/]],
   veiculos: [['placa', 'Placa ou código', /^(placa|codigo|identificacao|frota|prefixo)/], ['tipo', 'Tipo', /^(tipo|categoria|carroceria)/],
     ['modelo', 'Marca / modelo', /(modelo|marca)/], ['km', 'Km atual', /(^km|quilometr|hodometro)/], ['empresa', 'Empresa', /(empresa|proprietari)/],
     ['setor', 'Setor', /(setor|area|departamento|local)/], ['ano', 'Ano', /^ano/], ['cor', 'Cor', /^cor$/], ['chassi', 'Chassi', /chassi/],
@@ -124,6 +128,7 @@ function analisar(tipo, dados, mapa, existentes) {
       return { ...r, situacao: 'novo' };
     });
   }
+  if (tipo === 'pneus') return analisarPneus(dados, pega, mapa, existentes);
   if (mapa.descricao === undefined || mapa.descricao === '') return [];
   const cods = new Set(existentes.map((i) => chave(i.codigo)).filter(Boolean)), nomes = new Set(existentes.map((i) => chave(i.descricao)));
   // um produto pode vir em várias linhas, uma por almoxarifado: vira um registro só
@@ -147,6 +152,46 @@ function analisar(tipo, dados, mapa, existentes) {
     lista.push(reg);
   });
   return lista;
+}
+// "eixo 3 esquerdo externo", "3EE" ou "estepe"
+function posicaoDe(v) {
+  const t = chave(v); if (!t) return '';
+  const cod = t.replace(/\s+/g, '').toUpperCase();
+  if (cod in POSICOES) return cod;
+  if (/estepe|step/.test(t)) return 'EST';
+  const eixo = (/(?:eixo\s*)?([123])/.exec(t) || [])[1], lado = /esq/.test(t) ? 'E' : /dir/.test(t) ? 'D' : '', banda = /ext|fora/.test(t) ? 'E' : /int|dentro/.test(t) ? 'I' : '';
+  const p = eixo && lado ? (eixo === '1' ? `1${lado}` : `${eixo}${lado}${banda}`) : '';
+  return p in POSICOES ? p : null;
+}
+const situacaoDe = (v) => {
+  const t = chave(v);
+  if (!t) return '';
+  return /uso|rodando|instalad|montad/.test(t) ? 'uso' : /recap/.test(t) ? 'recapagem' : /consert|borrach/.test(t) ? 'conserto' : /descart|sucata|baixad/.test(t) ? 'descartado' : /estoque|novo|reserva|disponivel/.test(t) ? 'estoque' : null;
+};
+function analisarPneus(dados, pega, mapa, { pneus, veiculos }) {
+  if (mapa.fogo === undefined || mapa.fogo === '') return [];
+  const fogos = new Set(pneus.map((p) => p.fogo)), ocupadas = new Set(pneus.filter((p) => p.posicao).map((p) => `${p.veiculo_id}|${p.posicao}`));
+  const frota = new Map(veiculos.map((v) => [v.placa.replace(/-/g, ''), v]));
+  return dados.map((l, n) => {
+    const sit = pega(l, 'situacao', 40), placaBruta = pega(l, 'placa', 20), posBruta = pega(l, 'posicao', 60);
+    const r = { linha: n + 1, fogo: fogoDe(pega(l, 'fogo', 20)), marca: pega(l, 'marca', 60), medida: pega(l, 'medida', 40), placa: placaBruta, posicao: posBruta,
+      sulco: pega(l, 'sulco') ? numero(pega(l, 'sulco')) : null, recapagens: Math.round(numero(pega(l, 'recapagens')) ?? -1), custo: numero(pega(l, 'custo')) };
+    const falha = (motivo) => ({ ...r, situacao: 'erro', motivo });
+    if (!r.fogo) return falha('sem número de fogo');
+    if (fogos.has(r.fogo)) return { ...r, situacao: 'repetido', motivo: 'já cadastrado' };
+    if (r.custo === null || r.recapagens < 0 || (pega(l, 'sulco') && r.sulco === null)) return falha('número inválido em sulco, recapagens ou custo');
+    r.situacao_pneu = situacaoDe(sit) || (placaBruta && posBruta ? 'uso' : '') || (sit ? null : 'estoque');
+    if (r.situacao_pneu === null) return falha(`situação não reconhecida: ${sit}`);
+    if (r.situacao_pneu === 'uso') {
+      const v = frota.get((identificacao(placaBruta) || '').replace(/-/g, '')), pos = posicaoDe(posBruta);
+      if (!v) return falha(placaBruta ? `veículo ${placaBruta} não cadastrado` : 'pneu em uso sem placa');
+      if (!pos || !cabe(pos, v.pneus_config)) return falha(posBruta ? `posição não reconhecida: ${posBruta}` : 'pneu em uso sem posição');
+      if (ocupadas.has(`${v.id}|${pos}`)) return falha(`já há outro pneu em ${POSICOES[pos]} do ${v.placa}`);
+      ocupadas.add(`${v.id}|${pos}`); Object.assign(r, { veiculo_id: v.id, placa: v.placa, posicao: pos });
+    }
+    fogos.add(r.fogo);
+    return { ...r, situacao: 'novo' };
+  });
 }
 // "JCB ALMOXARIFADO" e "JCB" são o mesmo lugar
 const chaveAlmox = (v) => chave(v).replace(/\balmoxarifado\b/g, '').trim();

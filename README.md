@@ -28,3 +28,11 @@ Máquina sem placa recebe um código (`ESC-01`, `PC-01`, `EMP-01`, `REB-01`).
 
 Cada almoxarifado tem seu saldo (Suprimentos, JCB, João e Ativos imobilizados). A OS usa o Suprimentos por padrão, podendo trocar na peça.
 Há transferência entre eles. Na planilha de produtos, use uma linha por produto e almoxarifado; número com ponto (6.821) é lido como milhar.
+
+## Pneus (1.3.0)
+- Controle um a um pelo número de fogo. Menu **Pneus**: contadores, desenho por veículo (6 ou 10 pneus, mais estepe), ficha e histórico.
+- **Importar lista** (.xlsx ou colar do Excel): nº de fogo (obrigatório), marca, medida, situação, placa, posição, sulco, recapagens, custo.
+  Posição aceita "eixo 3 esquerdo externo", "estepe" ou os códigos 1E, 2EI, 3DE, EST.
+- **OS do tipo Pneu**: toque no pneu no desenho e escolha trocar, rodízio, conserto, recapagem ou descarte. Os pneus mudam de lugar quando a OS é concluída; cancelar a OS não muda nada.
+- Sem lista, dá para começar digitando o nº do pneu que sai: ele entra no cadastro quando a OS é concluída.
+- Conserto sem pneu substituto é feito no próprio veículo. Os km rodados contam a partir do km informado na instalação.

@@ -7,6 +7,7 @@ const LIM = require('./limites');
 const { sincronizarAgora } = require('./compras');
 const { identificacao, EXTRAS } = require('./veiculo');
 const imp = require('./importar');
+const pneus = require('./pneus');
 
 const router = express.Router();
 const erro = (status, msg) => Object.assign(new Error(msg), { status });
@@ -73,6 +74,7 @@ router.post('/veiculos', CHEFIA, wrap(async (req, res) => {
   if (!placa) throw erro(400, 'Informe uma placa (ABC1D23) ou um código de máquina (ESC-01)');
   const cols = ['placa', 'modelo', 'tipo', 'km', 'ativo'], v = [placa, txt(b.modelo, 80), txt(b.tipo, 40), Math.round(naoNeg(b.km, 'Km')), b.ativo !== false];
   for (const c of EXTRAS) if (b[c] !== undefined) { cols.push(c); v.push(txt(b[c], 200)); }
+  if (b.pneus_config !== undefined) { cols.push('pneus_config'); v.push([6, 10].includes(+b.pneus_config) ? +b.pneus_config : null); }
   if (b.id) await q(`UPDATE veiculos SET ${cols.map((c, i) => `${c}=$${i + 1}`)} WHERE id=$${cols.length + 1}`, [...v, inteiro(b.id, 'Veículo')]);
   else await q(`INSERT INTO veiculos (${cols}) VALUES (${cols.map((_, i) => '$' + (i + 1))})`, v);
   res.json({ ok: true });
@@ -82,11 +84,13 @@ router.post('/veiculos', CHEFIA, wrap(async (req, res) => {
 const corpoArquivo = express.raw({ type: 'application/octet-stream', limit: '6mb' });
 const corpoLinhas = express.json({ limit: '8mb' });
 const permissao = (req, res, next) => {
-  const regra = req.params.tipo === 'veiculos' ? CHEFIA : req.params.tipo === 'itens' ? ESTOQUE : null;
+  const regra = req.params.tipo === 'veiculos' ? CHEFIA : req.params.tipo === 'itens' ? ESTOQUE : req.params.tipo === 'pneus' ? BALCAO : null;
   if (!regra) return next(erro(404, 'Rota não encontrada'));
   return regra(req, res, next);
 };
-const existentes = async (c, tipo) => (await c.query(tipo === 'veiculos' ? 'SELECT placa, chassi FROM veiculos' : 'SELECT codigo, descricao FROM itens')).rows;
+const existentes = async (c, tipo) => (tipo === 'pneus' ? {
+  pneus: (await c.query('SELECT fogo, veiculo_id, posicao FROM pneus')).rows,
+  veiculos: (await c.query('SELECT id, placa, pneus_config FROM veiculos')).rows } : (await c.query(tipo === 'veiculos' ? 'SELECT placa, chassi FROM veiculos' : 'SELECT codigo, descricao FROM itens')).rows);
 
 router.post('/importar/:tipo/arquivo', permissao, corpoArquivo, wrap(async (req, res) => {
   if (!Buffer.isBuffer(req.body) || !req.body.length) throw erro(400, 'Envie um arquivo .xlsx');
@@ -108,7 +112,7 @@ router.post('/importar/:tipo', permissao, corpoLinhas, wrap(async (req, res) => 
       registros: [...regs].sort((a, b) => ordem[a.situacao] - ordem[b.situacao] || comSaldo(a) - comSaldo(b)).slice(0, 200) });
   }
   const total = await transacao(async (c) => {
-    await c.query(`LOCK TABLE ${tipo === 'veiculos' ? 'veiculos' : 'itens'} IN SHARE ROW EXCLUSIVE MODE`);
+    await c.query(`LOCK TABLE ${tipo} IN SHARE ROW EXCLUSIVE MODE`);
     const novos = imp.analisar(tipo, s.dados, mapa, await existentes(c, tipo)).filter((r) => r.situacao === 'novo');
     const lugares = tipo === 'itens' ? (await c.query('SELECT id, nome FROM almoxarifados ORDER BY id')).rows : [];
     const acharAlmox = async (nome) => {
@@ -118,7 +122,14 @@ router.post('/importar/:tipo', permissao, corpoLinhas, wrap(async (req, res) => 
       return a.id;
     };
     for (const r of novos) {
-      if (tipo === 'veiculos') {
+      if (tipo === 'pneus') {
+        const uso = r.situacao_pneu === 'uso';
+        const id = (await c.query('INSERT INTO pneus (fogo, marca, medida, situacao, veiculo_id, posicao, sulco, recapagens, custo, km_instalado) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,(SELECT NULLIF(km,0) FROM veiculos WHERE id = $5)) RETURNING id',
+          [r.fogo, r.marca, r.medida, r.situacao_pneu, uso ? r.veiculo_id : null, uso ? r.posicao : null, r.sulco, r.recapagens, r.custo])).rows[0].id;
+        // veículo com pneu no eixo 3 é de 10; sem isso, fica para escolher na primeira OS
+        if (uso && r.posicao.startsWith('3')) await c.query('UPDATE veiculos SET pneus_config = 10 WHERE id = $1', [r.veiculo_id]);
+        await pneus.evento(c, id, 'cadastro', { usuario: req.user.nome, sulco: r.sulco, veiculo: uso ? r.veiculo_id : null, posicao: uso ? r.posicao : null });
+      } else if (tipo === 'veiculos') {
         const cols = ['placa', 'modelo', 'tipo', 'km', ...EXTRAS];
         await c.query(`INSERT INTO veiculos (${cols}) VALUES (${cols.map((_, i) => '$' + (i + 1))})`, cols.map((k) => r[k]));
       } else {
@@ -321,17 +332,20 @@ router.get('/os/:id', wrap(async (req, res) => {
   const id = inteiro(req.params.id, 'OS');
   const o = (await q(`${LISTA_OS} WHERE o.id = $1`, [id])).rows[0];
   if (!o) throw erro(404, 'OS não encontrada');
-  const [itens, tempos, pedidos, fotos] = await Promise.all([
+  const [itens, tempos, pedidos, fotos, servicosPneu] = await Promise.all([
     q('SELECT x.*, a.nome AS almox FROM os_itens x LEFT JOIN almoxarifados a ON a.id = x.almox_id WHERE x.os_id = $1 AND NOT x.removido ORDER BY x.id', [id]),
     q('SELECT t.inicio, t.fim, t.usuario_id, u.nome FROM os_tempos t JOIN usuarios u ON u.id = t.usuario_id WHERE t.os_id = $1 ORDER BY t.id', [id]),
     q('SELECT id, numero_compras, etapa, fornecedor, erro, entrada_em, entrada_parcial, criado_em FROM pedidos WHERE os_id = $1 ORDER BY id', [id]),
     q('SELECT id, enviado_por FROM os_fotos WHERE os_id = $1 ORDER BY id', [id]),
+    q('SELECT * FROM os_pneus WHERE os_id = $1 AND NOT removido ORDER BY id', [id]),
   ]);
-  res.json({ ...o, itens: itens.rows, tempos: tempos.rows, pedidos: pedidos.rows, fotos: fotos.rows });
+  res.json({ ...o, itens: itens.rows, tempos: tempos.rows, pedidos: pedidos.rows, fotos: fotos.rows, pneus: servicosPneu.rows });
 }));
 router.post('/os', wrap(async (req, res) => {
   const b = req.body || {};
-  const tipo = um(b.tipo, ['oleo', 'preventiva', 'corretiva', 'pneu'], null), descricao = txt(b.descricao, 2000);
+  const tipo = um(b.tipo, ['oleo', 'preventiva', 'corretiva', 'pneu'], null);
+  const servicos = tipo === 'pneu' && Array.isArray(b.pneus) ? b.pneus.slice(0, 22) : [];
+  const descricao = txt(b.descricao, 2000) || pneus.resumo(servicos);
   if (!tipo) throw erro(400, 'Escolha o tipo da OS');
   if (!descricao) throw erro(400, 'Descreva o serviço ou o defeito');
   const veiculo = inteiro(b.veiculo_id, 'Veículo');
@@ -344,6 +358,7 @@ router.post('/os', wrap(async (req, res) => {
       [tipo, veiculo, km, resp, um(b.prioridade, ['normal', 'alta', 'urgente'], 'normal'), !!b.parado, descricao, req.user.nome])).rows[0].id;
     if (km) await c.query('UPDATE veiculos SET km = GREATEST(km, $2) WHERE id = $1', [veiculo, km]);
     await incluirPecas(c, os, b.pecas || [], req.user.nome);
+    if (servicos.length) await pneus.incluir(c, { id: os, veiculo_id: veiculo }, servicos);
     return os;
   });
   await sincronizarAgora();
@@ -393,6 +408,7 @@ router.post('/os/:id/acao', wrap(async (req, res) => {
       const falta = (await c.query(`SELECT COUNT(*)::int AS n FROM os_itens x LEFT JOIN pedidos p ON p.id = x.pedido_id
         WHERE x.os_id = $1 AND NOT x.removido AND x.baixado_em IS NULL AND (x.destino = 'estoque' OR x.pedido_id IS NULL OR (p.entrada_em IS NULL AND p.etapa <> 'cancelado'))`, [id])).rows[0].n;
       if (falta) throw erro(409, `Há ${falta} peça(s) sem baixa ou ainda em compra`);
+      await pneus.aplicar(c, o, u.nome);
       await fecharTempos(c, 'os_id = $1', id);
       await c.query("UPDATE ordens SET status = 'concluida', parado = FALSE, concluida_em = now(), solucao = $2 WHERE id = $1", [id, txt((req.body || {}).solucao, 2000)]);
     } else if (acao === 'cancelar') {
@@ -401,6 +417,23 @@ router.post('/os/:id/acao', wrap(async (req, res) => {
       await fecharTempos(c, 'os_id = $1', id);
       await c.query("UPDATE ordens SET status = 'cancelada', parado = FALSE, concluida_em = now() WHERE id = $1", [id]);
     } else throw erro(400, 'Ação desconhecida');
+  });
+  res.json({ ok: true });
+}));
+router.post('/os/:id/pneus', wrap(async (req, res) => {
+  const id = inteiro(req.params.id, 'OS');
+  await transacao(async (c) => {
+    const o = await osAberta(c, id);
+    if (o.tipo !== 'pneu') throw erro(409, 'Serviço de pneu só em OS do tipo Pneu');
+    await pneus.incluir(c, o, (req.body || {}).pneus);
+  });
+  res.json({ ok: true });
+}));
+router.delete('/os/:id/pneus/:linha', wrap(async (req, res) => {
+  const id = inteiro(req.params.id, 'OS');
+  await transacao(async (c) => {
+    await osAberta(c, id);
+    await c.query('UPDATE os_pneus SET removido = TRUE WHERE id = $1 AND os_id = $2', [inteiro(req.params.linha, 'Serviço'), id]);
   });
   res.json({ ok: true });
 }));
@@ -500,6 +533,9 @@ router.post('/os/:id/repedir', BALCAO, wrap(async (req, res) => {
   await sincronizarAgora();
   res.json({ ok: true });
 }));
+
+// ---------- pneus ----------
+pneus.rotas(router, { wrap, inteiro, so });
 
 // ---------- painel, busca e preenchimento automático ----------
 require('./consultas')(router, { wrap, erro, inteiro, txt, BALCAO, LISTA_OS, ORDEM });

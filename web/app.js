@@ -68,6 +68,7 @@ function telaLogin() {
 }
 
 const ICONES = {
+  pneus: 'M12 3a9 9 0 100 18 9 9 0 000-18zM12 8a4 4 0 100 8 4 4 0 000-8z',
   painel: 'M4 4h7v7H4zM13 4h7v4h-7zM13 10h7v10h-7zM4 13h7v7H4z', os: 'M7 3h10v3H7zM5 5h14v16H5zM8 11h8M8 15h6', minhas: 'M7 3h10v3H7zM5 5h14v16H5zM8 11h8M8 15h6',
   nova: 'M12 5v14M5 12h14', veiculos: 'M2 7h12v9H2zM14 10h5l3 3v3h-8M6 19a2 2 0 100-4 2 2 0 000 4zM17 19a2 2 0 100-4 2 2 0 000 4z',
   almox: 'M3 8l9-5 9 5v8l-9 5-9-5zM3 8l9 5 9-5M12 13v8', compras: 'M3 4h3l2 11h10l2-8H7M10 20a1 1 0 100-2 1 1 0 000 2zM17 20a1 1 0 100-2 1 1 0 000 2z',
@@ -77,7 +78,7 @@ const icone = (r) => `<svg aria-hidden="true" width="20" height="20" viewBox="0 
 function menu(rota, cont) {
   const itens = eu.perfil === 'mecanico'
     ? [['minhas', 'Minhas OS'], ['nova', 'Abrir OS']]
-    : [['painel', 'Painel'], ['os', 'Ordens de serviço'], ['veiculos', 'Veículos e máquinas'], ['almox', 'Almoxarifado'], ['compras', 'Pedidos de compra'], ...(eu.perfil === 'admin' ? [['usuarios', 'Usuários']] : [])];
+    : [['painel', 'Painel'], ['os', 'Ordens de serviço'], ['veiculos', 'Veículos e máquinas'], ['pneus', 'Pneus'], ['almox', 'Almoxarifado'], ['compras', 'Pedidos de compra'], ...(eu.perfil === 'admin' ? [['usuarios', 'Usuários']] : [])];
   const atual = rota === 'nova' && eu.perfil !== 'mecanico' ? 'os' : rota;
   return `<nav id="lado" aria-label="Menu"><div class="marca"><img src="/logo.png" alt="Grupo AA Alternativa"><span>Oficina e Almoxarifado</span></div>
     ${itens.map(([r, t]) => `<a href="#/${r}" class="${atual === r ? 'on' : ''}" title="${t}">${icone(r)}<span>${t}</span>${cont[r] ? `<em>${cont[r]}</em>` : ''}</a>`).join('')}
@@ -97,6 +98,7 @@ function ligarBusca() {
       caixa.innerHTML = grupo('Veículos', d.veiculos.map((v) => `<a href="#/veiculos/${v.id}"><b>${esc(v.placa)}</b> ${esc(v.tipo)} · ${esc(v.modelo)}</a>`))
         + grupo('Ordens de serviço', d.os.map((o) => `<a href="#/os/${o.id}"><b>${nOS(o.id)}</b> ${esc(o.placa)} · ${esc(o.descricao.slice(0, 50))}</a>`))
         + grupo('Peças', d.itens.map((i) => `<a href="#/almox/${i.id}"><b>${esc(i.descricao)}</b> · ${n(i.saldo)} ${esc(i.unidade)}</a>`))
+        + grupo('Pneus', (d.pneus || []).map((p) => `<a href="#/pneus/${p.id}"><b>Pneu ${esc(p.fogo)}</b> ${esc(p.placa || SITPNEU[p.situacao])}</a>`))
         + grupo('Pedidos', d.pedidos.map((p) => `<a href="${p.os_id ? '#/os/' + p.os_id : '#/compras'}"><b>${esc(p.numero_compras || 'aguardando envio')}</b></a>`)) || '<div class="sub">Nada encontrado.</div>';
       caixa.hidden = false;
     } catch (e) { aviso(e.message); }
@@ -108,7 +110,7 @@ function ligarBusca() {
 
 function editarVeiculo(v, tipos) {
   const extras = [['empresa', 'Empresa'], ['setor', 'Setor'], ['ano', 'Ano'], ['cor', 'Cor'], ['chassi', 'Chassi'], ['renavam', 'Renavam'], ['motor', 'Motor'], ['obs', 'Observação']];
-  modal(v.id ? 'Editar veículo' : 'Novo veículo', `<div class="grade">${campo('placa', 'Placa ou código (ex.: ESC-01)', v.placa, 'required')}${campo('tipo', 'Tipo', v.tipo, 'list="tipos"')}<datalist id="tipos">${tipos.map(([t]) => `<option value="${esc(t)}"></option>`).join('')}</datalist>${campo('modelo', 'Modelo', v.modelo)}${campo('km', 'Km', v.km || 0, 'inputmode="numeric"')}${extras.map(([c, t]) => campo(c, t, v[c] || '')).join('')}${v.id ? selecao('ativo', 'Situação', [['1', 'Ativo'], ['', 'Inativo']], v.ativo ? '1' : '') : ''}</div>`,
+  modal(v.id ? 'Editar veículo' : 'Novo veículo', `<div class="grade">${campo('placa', 'Placa ou código (ex.: ESC-01)', v.placa, 'required')}${campo('tipo', 'Tipo', v.tipo, 'list="tipos"')}<datalist id="tipos">${tipos.map(([t]) => `<option value="${esc(t)}"></option>`).join('')}</datalist>${campo('modelo', 'Modelo', v.modelo)}${campo('km', 'Km', v.km || 0, 'inputmode="numeric"')}${extras.map(([c, t]) => campo(c, t, v[c] || '')).join('')}${selecao('pneus_config', 'Pneus (sem o estepe)', [['', 'Não informado'], ['6', '6 (toco)'], ['10', '10 (truck)']], v.pneus_config)}${v.id ? selecao('ativo', 'Situação', [['1', 'Ativo'], ['', 'Inativo']], v.ativo ? '1' : '') : ''}</div>`,
     (d) => api('/veiculos', { json: { ...d, id: v.id, ativo: v.id ? !!d.ativo : true } }));
 }
 
@@ -167,6 +169,7 @@ const TELAS = {
       ${selecao('prioridade', 'Prioridade', [['normal', 'Normal'], ['alta', 'Alta'], ['urgente', 'Urgente']])}
       <label class="largo"><input type="checkbox" name="parado"> Veículo parado</label>
       <label class="largo">Serviço ou defeito<textarea name="descricao" rows="3" required></textarea></label></div>
+      <div id="pneubox" hidden></div>
       ${blocoPecas()}<button class="btn" id="salvar">Salvar OS</button></form><aside class="card" id="historico"><h2>Histórico do veículo</h2><p class="sub">Escolha o veículo.</p></aside></div>`,
     ligar: () => {
       const f = $('#nova'), lerPecas = ligarPecas(f), placa = $('#placa');
@@ -174,6 +177,24 @@ const TELAS = {
       const contar = () => { const q = $$('[data-para]', f).filter((e) => e.textContent.includes('Compras')).length;
         $('#salvar').textContent = q ? `Salvar OS e enviar ${q} item(ns) ao Compras` : 'Salvar OS'; };
       let vez = 0, kmPosto = '';
+      const servicos = [];
+      let donoPneus = null;
+      const montarPneus = async () => {
+        const v = escolhido(), ehPneu = f.elements.tipo.value === 'pneu', caixa = $('#pneubox');
+        f.elements.descricao.required = !ehPneu;
+        caixa.hidden = !(ehPneu && v);
+        if (!ehPneu || !v) { if (donoPneus) { servicos.length = 0; donoPneus = null; caixa.innerHTML = ''; } return; }
+        if (donoPneus === v.id) return;
+        donoPneus = v.id; servicos.length = 0; caixa.innerHTML = '<p class="sub">Carregando pneus…</p>';
+        const pneus = await api('/pneus');
+        if (donoPneus !== v.id) return;
+        editorPneus(caixa, { veiculo: v, pneus, servicos, adicionar: (s) => {
+          const ocupada = servicos.some((x) => [x.posicao, x.destino].includes(s.posicao) || (s.destino && [x.posicao, x.destino].includes(s.destino)));
+          if (ocupada) throw new Error('Essa posição já tem serviço nesta OS');
+          if (!s.sai) s.sai = (emUso(pneus, v.id)[s.posicao] || {}).fogo || '';
+          servicos.push(s);
+        }, retirar: (i) => { servicos.splice(i, 1); } });
+      };
       const preencher = async () => {
         const v = escolhido(), minha = ++vez;
         $$('.peca[data-auto]', f).forEach((e) => e.remove()); contar();
@@ -194,7 +215,7 @@ const TELAS = {
           <p><b>Peças em 90 dias</b><br>${brl(d.gasto90)}</p>
           ${d.emCompra.length ? `<p class="tag at">Já há compra aberta</p><p>${d.emCompra.map((x) => `${esc(x.descricao)} (${esc(x.numero_compras || 'enviando')})`).join('<br>')}</p>` : ''}`;
       };
-      const tentar = () => preencher().catch((e) => aviso(e.message));
+      const tentar = () => { montarPneus().catch((e) => aviso(e.message)); return preencher().catch((e) => aviso(e.message)); };
       placa.onchange = tentar; f.elements.tipo.onchange = tentar;
       f.addEventListener('input', (e) => { const linha = e.target.closest('.peca'); if (linha) delete linha.dataset.auto; contar(); });
       f.addEventListener('click', () => setTimeout(contar));
@@ -205,6 +226,8 @@ const TELAS = {
         try {
           const corpo = Object.fromEntries(new FormData(f));
           corpo.veiculo_id = v.id; corpo.parado = !!corpo.parado; corpo.pecas = lerPecas();
+          corpo.pneus = corpo.tipo === 'pneu' ? servicos : [];
+          if (corpo.tipo === 'pneu' && !corpo.descricao.trim() && !servicos.length) throw new Error('Lance um serviço de pneu ou descreva o defeito');
           const r = await api('/os', { json: corpo });
           aviso('OS ' + nOS(r.id) + ' aberta'); location.hash = '#/os/' + r.id;
         } catch (er) { aviso(er.message); b.disabled = false; }
@@ -234,6 +257,7 @@ const TELAS = {
         ${pode('encarregado') ? '<button class="btn perigo" data-acao="cancelar">Cancelar OS</button>' : ''}</div>` : ''}
       <div class="card"><h2>Serviço / defeito</h2><p>${esc(o.descricao)}</p>${o.solucao ? `<h2>O que foi feito</h2><p>${esc(o.solucao)}</p>` : ''}</div>
       ${o.pedidos.map((p) => `<div class="card"><h2>Compra desta OS · ${esc(p.numero_compras || 'enviando')}</h2>${barra(p)}<div class="sub">${p.fornecedor ? 'Fornecedor: ' + esc(p.fornecedor) : ''}${p.entrada_parcial ? ' · entrega parcial' : ''}</div></div>`).join('')}
+      ${o.tipo === 'pneu' ? `<div class="card"><h2>Pneus</h2>${viva ? '<div id="pneubox"><p class="sub">Carregando pneus…</p></div>' : tabela(['Posição', 'Serviço', 'Sai', 'Entra ou vai para'], o.pneus.map((s) => `<tr><td>${POS[s.posicao]}</td><td>${SERV[s.servico]}</td><td>${esc(s.sai_fogo || '—')}</td><td>${esc(s.destino ? POS[s.destino] : s.entra_fogo || '—')}</td></tr>`), 'Nenhum serviço de pneu.')}${viva ? '<p class="sub">Os pneus mudam de lugar quando a OS é concluída.</p>' : ''}</div>` : ''}
       <div class="card"><h2>Peças</h2>${tabela(['Peça', 'Qtd', 'Situação', 'Custo'], o.itens.map((x) => `<tr><td>${esc(x.descricao)}${x.almox ? `<div class="sub">${esc(x.almox)}</div>` : ''}</td><td>${n(x.qtd)} ${esc(x.unidade)}</td><td>${situacao(x)}</td><td>${x.custo_unit == null ? '—' : brl(x.qtd * x.custo_unit)}</td></tr>`), 'Nenhuma peça.')}
         ${solta && viva && pode('almoxarife', 'encarregado') ? '<p><button class="btn sec" id="repedir">Pedir de novo o que está pendente</button></p>' : ''}<p><b>Total em peças: ${brl(o.custo)}</b></p></div>
       <div class="card"><h2>Tempo de serviço · ${horas}</h2>${tabela(['Quem', 'Início', 'Fim'], o.tempos.map((t) => `<tr><td>${esc(t.nome)}</td><td>${data(t.inicio)}</td><td>${t.fim ? data(t.fim) : 'em andamento'}</td></tr>`), 'Ainda não iniciada.')}</div>
@@ -247,6 +271,13 @@ const TELAS = {
       }));
       $$('[data-baixa]').forEach((bt) => clique(bt, () => api(`/os/${o.id}/pecas/${bt.dataset.baixa}/baixa`, { method: 'POST' })));
       $$('[data-tira]').forEach((bt) => clique(bt, () => api(`/os/${o.id}/pecas/${bt.dataset.tira}`, { method: 'DELETE' })));
+      if ($('#pneubox')) Promise.all([api('/pneus')]).then(([pneus]) => {
+        const veiculo = base.veiculos.find((v) => v.id === o.veiculo_id), servicos = o.pneus;
+        const recarregar = async () => { const nova = await api('/os/' + o.id); servicos.splice(0, servicos.length, ...nova.pneus); o.pneus = servicos; };
+        editorPneus($('#pneubox'), { veiculo, pneus, servicos,
+          adicionar: async (s) => { await api(`/os/${o.id}/pneus`, { json: { pneus: [s] } }); await recarregar(); },
+          retirar: async (i) => { await api(`/os/${o.id}/pneus/${servicos[i].id}`, { method: 'DELETE' }); await recarregar(); } });
+      }).catch((e) => aviso(e.message));
       clique($('#repedir'), () => api(`/os/${o.id}/repedir`, { method: 'POST' }));
       if ($('#pedir')) $('#pedir').onclick = () => { let ler; const m = modal('Adicionar peças', blocoPecas(), () => api(`/os/${o.id}/pecas`, { json: { pecas: ler() } })); ler = ligarPecas(m); };
       if ($('#foto')) $('#foto').onchange = async (e) => {
@@ -347,8 +378,8 @@ const TELAS = {
   },
 
   async importar(tipo) {
-    if (!['veiculos', 'itens'].includes(tipo)) { location.hash = ''; return { html: '' }; }
-    const nome = tipo === 'veiculos' ? 'veículos' : 'peças', volta = tipo === 'veiculos' ? '#/veiculos' : '#/almox';
+    if (!['veiculos', 'itens', 'pneus'].includes(tipo)) { location.hash = ''; return { html: '' }; }
+    const nome = { veiculos: 'veículos', itens: 'peças', pneus: 'pneus' }[tipo], volta = { veiculos: '#/veiculos', itens: '#/almox', pneus: '#/pneus' }[tipo];
     return { html: `<div class="topo"><h1>Importar ${nome}</h1><a class="btn sec" href="${volta}">Voltar</a></div>
       <div class="card"><h2>1. Envie a planilha</h2><label class="btn" style="margin:0 0 10px">Escolher arquivo .xlsx<input type="file" id="arq" accept=".xlsx" hidden></label>
       <label>Ou copie as linhas no Excel e cole aqui<textarea id="texto" rows="5"></textarea></label><button class="btn sec" id="ver">Ver prévia do texto colado</button></div><div id="previa"></div>`,
@@ -358,13 +389,13 @@ const TELAS = {
         const d = await api('/importar/' + tipo, { json: { linhas, mapa } });
         linhas = d.linhas; mapa = d.mapa;
         const rs = d.registros, conta = (s) => d.contagem[s], lidas = d.contagem.novo + d.contagem.repetido + d.contagem.erro, rz = d.resumo;
-        const obrig = tipo === 'veiculos' ? 'placa' : 'descricao';
-        const cols = tipo === 'veiculos' ? [['placa', 'Placa ou código'], ['tipo', 'Tipo'], ['modelo', 'Modelo'], ['empresa', 'Empresa'], ['setor', 'Setor'], ['km', 'Km']] : [['codigo', 'Código'], ['descricao', 'Descrição'], ['categoria', 'Categoria'], ['unidade', 'Un'], ['saldo', 'Saldo total']];
+        const obrig = { veiculos: 'placa', itens: 'descricao', pneus: 'fogo' }[tipo];
+        const cols = tipo === 'pneus' ? [['fogo', 'Nº de fogo'], ['marca', 'Marca'], ['medida', 'Medida'], ['situacao_pneu', 'Situação do pneu'], ['placa', 'Veículo'], ['posicao', 'Posição'], ['sulco', 'Sulco'], ['recapagens', 'Recap.']] : tipo === 'veiculos' ? [['placa', 'Placa ou código'], ['tipo', 'Tipo'], ['modelo', 'Modelo'], ['empresa', 'Empresa'], ['setor', 'Setor'], ['km', 'Km']] : [['codigo', 'Código'], ['descricao', 'Descrição'], ['categoria', 'Categoria'], ['unidade', 'Un'], ['saldo', 'Saldo total']];
         $('#previa').innerHTML = `<div class="card"><h2>2. Confira as colunas</h2><div class="grade">${d.campos.map(([c, t]) => `<label>${t}${c === obrig ? ' (obrigatório)' : ''}<select data-mapa="${c}">${opcoes([['', 'Não importar'], ...d.colunas.map((k) => [k.i, `${k.nome}${k.exemplo ? ' — ex.: ' + k.exemplo.slice(0, 30) : ''}`])], mapa[c])}</select></label>`).join('')}</div></div>
           ${rz ? `<div class="kpis">${[['Linhas lidas', rz.linhas], ['Produtos', rz.produtos], ['Almoxarifados', rz.almox.length], ['Categorias', rz.categorias], ['Produtos com saldo', rz.comSaldo]].map(([t, v]) => `<div class="card"><span class="sub">${t}</span><b>${n(v)}</b></div>`).join('')}</div>
           ${rz.almox.length ? `<div class="card"><h2>Saldo por almoxarifado</h2>${tabela(['Almoxarifado', 'Produtos com saldo', 'Quantidade somada'], rz.almox.map((a) => `<tr><td>${esc(a.nome)}</td><td>${n(a.produtos)}</td><td>${n(a.quantidade)}</td></tr>`), '')}${rz.nomesRepetidos ? `<p class="sub">${n(rz.nomesRepetidos)} nomes aparecem com códigos diferentes: os dois códigos são mantidos.</p>` : ''}</div>` : ''}` : ''}
           <div class="card"><h2>3. Prévia</h2>${rs.length ? `<p><span class="tag ok">${conta('novo')} novos</span> <span class="tag">${conta('repetido')} já cadastrados</span> <span class="tag ruim">${conta('erro')} com erro</span></p><p class="sub">Nada é gravado antes de confirmar. Repetidos e linhas com erro ficam de fora.</p>
-          ${tabela([...cols.map((c) => c[1]), 'Situação'], rs.map((r) => `<tr>${cols.map(([c]) => `<td>${esc(r[c])}</td>`).join('')}<td><span class="tag ${r.situacao === 'novo' ? 'ok' : r.situacao === 'erro' ? 'ruim' : ''}">${r.situacao === 'erro' ? `Linha ${r.linha}: ${esc(r.motivo)}` : r.situacao === 'novo' ? 'Novo' : 'Já cadastrado'}</span></td></tr>`), '')}${lidas > rs.length ? `<p class="sub">Mostrando ${rs.length} de ${n(lidas)}.</p>` : ''}` : `<p class="sub">Escolha acima a coluna de ${obrig === 'placa' ? 'placa ou código' : 'descrição'}.</p>`}
+          ${tabela([...cols.map((c) => c[1]), 'Situação'], rs.map((r) => `<tr>${cols.map(([c]) => `<td>${esc(r[c])}</td>`).join('')}<td><span class="tag ${r.situacao === 'novo' ? 'ok' : r.situacao === 'erro' ? 'ruim' : ''}">${r.situacao === 'erro' ? `Linha ${r.linha}: ${esc(r.motivo)}` : r.situacao === 'novo' ? 'Novo' : 'Já cadastrado'}</span></td></tr>`), '')}${lidas > rs.length ? `<p class="sub">Mostrando ${rs.length} de ${n(lidas)}.</p>` : ''}` : `<p class="sub">Escolha acima a coluna de ${{ placa: 'placa ou código', descricao: 'descrição', fogo: 'nº de fogo' }[obrig]}.</p>`}
           <p><button class="btn" id="gravar" ${conta('novo') ? '' : 'disabled'}>Confirmar importação de ${conta('novo')}</button></p></div>`;
         $$('[data-mapa]').forEach((s) => s.onchange = () => { mapa[s.dataset.mapa] = s.value === '' ? '' : +s.value; previa().catch((e) => aviso(e.message)); });
         $('#gravar').onclick = async (e) => {
@@ -395,6 +426,8 @@ const TELAS = {
     } };
   },
 };
+
+Object.assign(TELAS, TELAS_PNEUS);
 
 const filtrosHtml = (id, texto, seletores = []) => `<div class="filtros" data-filtros="${id}"><input type="search" data-q placeholder="${texto}" aria-label="${texto}">${seletores.map(([k, todos, lista]) => `<select data-f="${k}" aria-label="${todos}">${opcoes([['', todos], ...lista])}</select>`).join('')}<span class="sub" data-n></span></div>`;
 const distintos = (lista, campo) => [...new Set(lista.map((x) => x[campo]).filter(Boolean))].sort().map((x) => [x, x]);
@@ -522,7 +555,7 @@ async function tela() {
   try {
     const [t, cont] = await Promise.all([TELAS[nome](id), eu.perfil === 'mecanico' ? {} : api('/contadores').catch(() => ({}))]);
     if (vez !== pedido) return; // o usuário já mudou de tela
-    const rotaMenu = rota === 'importar' ? (id === 'itens' ? 'almox' : 'veiculos') : rota;
+    const rotaMenu = rota === 'importar' ? (id === 'itens' ? 'almox' : id) : rota;
     app.innerHTML = `<div class="shell${ler('menu') === 'recolhido' ? ' recolhido' : ''}">${menu(rotaMenu, cont)}<main>${barraTopo}${t.html}</main></div>`;
     const shell = $('.shell');
     $('#recolher').onclick = () => { guardar('menu', shell.classList.toggle('recolhido') ? 'recolhido' : ''); };

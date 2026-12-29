@@ -34,16 +34,17 @@ module.exports = (router, { wrap, erro, inteiro, txt, BALCAO, LISTA_OS, ORDEM })
   // busca geral: veículo, OS, peça e pedido
   router.get('/busca', wrap(async (req, res) => {
     const termo = txt(req.query.q, 60);
-    if (termo.length < 2) return res.json({ veiculos: [], os: [], itens: [], pedidos: [] });
+    if (termo.length < 2) return res.json({ veiculos: [], os: [], itens: [], pedidos: [], pneus: [] });
     const like = `%${termo.replace(/[\\%_]/g, '\\$&')}%`, num = /^#?0*(\d{1,9})$/.exec(termo);
     const mec = req.user.perfil === 'mecanico';
-    const [veiculos, os, itens, pedidos] = await Promise.all([
+    const [veiculos, os, itens, pedidos, pneus] = await Promise.all([
       mec ? { rows: [] } : q('SELECT id, placa, modelo, tipo FROM veiculos WHERE placa ILIKE $1 OR modelo ILIKE $1 OR tipo ILIKE $1 OR chassi ILIKE $1 ORDER BY placa LIMIT 10', [like]),
       q(`${LISTA_OS} WHERE (v.placa ILIKE $1 OR o.descricao ILIKE $1 OR o.id = $2)${mec ? ' AND (o.responsavel_id = $3 OR o.responsavel_id IS NULL)' : ''} ORDER BY o.id DESC LIMIT 10`, mec ? [like, num ? +num[1] : 0, req.user.id] : [like, num ? +num[1] : 0]),
       mec ? { rows: [] } : q('SELECT id, codigo, descricao, saldo, unidade FROM itens WHERE ativo AND (descricao ILIKE $1 OR codigo ILIKE $1) ORDER BY descricao LIMIT 10', [like]),
       mec ? { rows: [] } : q('SELECT id, os_id, numero_compras, etapa FROM pedidos p WHERE numero_compras ILIKE $1 OR EXISTS (SELECT 1 FROM pedido_itens i WHERE i.pedido_id = p.id AND i.descricao ILIKE $1) ORDER BY id DESC LIMIT 10', [like]),
+      mec ? { rows: [] } : q('SELECT p.id, p.fogo, p.situacao, v.placa FROM pneus p LEFT JOIN veiculos v ON v.id = p.veiculo_id WHERE p.fogo ILIKE $1 ORDER BY p.fogo LIMIT 10', [like]),
     ]);
-    return res.json({ veiculos: veiculos.rows, os: os.rows, itens: itens.rows, pedidos: pedidos.rows });
+    return res.json({ veiculos: veiculos.rows, os: os.rows, itens: itens.rows, pedidos: pedidos.rows, pneus: pneus.rows });
   }));
 
   // ficha do veículo e o que preencher sozinho ao abrir uma OS

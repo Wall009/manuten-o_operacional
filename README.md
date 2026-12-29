@@ -17,3 +17,9 @@ Pneus por número de fogo, preventivas programadas, km pelo Chiptronic e aviso d
 
 ## Teste
 `npm test` sobe os dois sistemas (precisa do repositório do Compras ao lado, ou `COMPRAS_DIR`, e dos bancos `of_test` e `cc_test`).
+
+## Importar veículos e peças
+
+Menu **Veículos e máquinas** ou **Almoxarifado** > **Importar planilha**: envie um `.xlsx` (ou cole as linhas copiadas do Excel),
+confira as colunas e a prévia, e confirme. Quem já está cadastrado não é duplicado nem alterado.
+Máquina sem placa recebe um código (`ESC-01`, `PC-01`, `EMP-01`, `REB-01`).

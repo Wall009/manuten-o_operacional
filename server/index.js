@@ -19,7 +19,9 @@ async function criarApp() {
     if (req.secure) res.setHeader('Strict-Transport-Security', 'max-age=15552000');
     next();
   });
-  app.use('/api', express.json({ limit: '200kb' }), auth.sessao, api);
+  // a importação tem limite próprio, maior, definido na rota
+  const json = express.json({ limit: '200kb' });
+  app.use('/api', (req, res, next) => (req.path.startsWith('/importar/') ? next() : json(req, res, next)), auth.sessao, api);
   app.use('/api', (_req, res) => res.status(404).json({ erro: 'Rota não encontrada' }));
   app.use(express.static(path.join(__dirname, '..', 'web'), { setHeaders: (res) => res.setHeader('Cache-Control', 'no-cache') }));
   // eslint-disable-next-line no-unused-vars

@@ -124,6 +124,17 @@ const url = (s) => `http://127.0.0.1:${s.address().port}`;
   await sincronizarAgora();
   assert.equal((await ok(mec('GET', `/api/os/${nova.id}`))).pedidos[0].etapa, 'assinatura');
 
+  // importação: prévia não grava; máquina sem placa ganha código; reimportar não duplica
+  const lista = 'Placa\tTipo\tChassi\nXYZ1A23\tTruck\tCH1\nESCAVADEIRA\tEscavadeira\tCH2\nESCAVADEIRA\tEscavadeira\tCH3';
+  const previa = await ok(of('POST', '/api/importar/veiculos', { texto: lista }));
+  assert.deepEqual(previa.registros.map((r) => r.placa), ['XYZ1A23', 'ESC-01', 'ESC-02']);
+  assert.equal((await ok(of('GET', '/api/base'))).veiculos.length, 1);
+  assert.equal((await ok(of('POST', '/api/importar/veiculos', { texto: lista, gravar: true }))).total, 3);
+  assert.equal((await ok(of('POST', '/api/importar/veiculos', { texto: lista, gravar: true }))).total, 0);
+  assert.equal((await mec('POST', '/api/importar/veiculos', { texto: lista })).s, 403);
+  assert.equal((await ok(of('GET', `/api/veiculos/${veiculo}/resumo?tipo=oleo`))).veiculo.placa, 'ABC1D23');
+  assert.equal((await ok(of('GET', '/api/busca?q=ESC-0'))).veiculos.length, 2);
+
   console.log('Oficina + Compras: ok');
   srvOf.close(); srvCc.close(); await dbo.pool.end(); await dbc.pool.end(); process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

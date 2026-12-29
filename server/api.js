@@ -5,6 +5,8 @@ const { q, transacao } = require('./db');
 const auth = require('./auth');
 const LIM = require('./limites');
 const { sincronizarAgora } = require('./compras');
+const { identificacao, EXTRAS } = require('./veiculo');
+const imp = require('./importar');
 
 const router = express.Router();
 const erro = (status, msg) => Object.assign(new Error(msg), { status });
@@ -68,12 +70,53 @@ router.get('/base', wrap(async (req, res) => {
   res.json({ veiculos: veiculos.rows, itens: itens.rows, equipe: equipe.rows });
 }));
 router.post('/veiculos', CHEFIA, wrap(async (req, res) => {
-  const b = req.body || {}, placa = txt(b.placa, 8).toUpperCase().replace(/[^A-Z0-9]/g, '');
-  if (placa.length !== 7) throw erro(400, 'Placa inválida');
-  const v = [placa, txt(b.modelo, 80), txt(b.tipo, 40), Math.round(naoNeg(b.km, 'Km')), b.ativo !== false];
-  if (b.id) await q('UPDATE veiculos SET placa=$1, modelo=$2, tipo=$3, km=$4, ativo=$5 WHERE id=$6', [...v, inteiro(b.id, 'Veículo')]);
-  else await q('INSERT INTO veiculos (placa, modelo, tipo, km, ativo) VALUES ($1,$2,$3,$4,$5)', v);
+  const b = req.body || {}, placa = identificacao(b.placa);
+  if (!placa) throw erro(400, 'Informe uma placa (ABC1D23) ou um código de máquina (ESC-01)');
+  const cols = ['placa', 'modelo', 'tipo', 'km', 'ativo'], v = [placa, txt(b.modelo, 80), txt(b.tipo, 40), Math.round(naoNeg(b.km, 'Km')), b.ativo !== false];
+  for (const c of EXTRAS) if (b[c] !== undefined) { cols.push(c); v.push(txt(b[c], 200)); }
+  if (b.id) await q(`UPDATE veiculos SET ${cols.map((c, i) => `${c}=$${i + 1}`)} WHERE id=$${cols.length + 1}`, [...v, inteiro(b.id, 'Veículo')]);
+  else await q(`INSERT INTO veiculos (${cols}) VALUES (${cols.map((_, i) => '$' + (i + 1))})`, v);
   res.json({ ok: true });
+}));
+
+// ---------- importação (prévia e confirmação) ----------
+const corpoArquivo = express.raw({ type: 'application/octet-stream', limit: '4mb' });
+const corpoLinhas = express.json({ limit: '3mb' });
+const permissao = (req, res, next) => {
+  const regra = req.params.tipo === 'veiculos' ? CHEFIA : req.params.tipo === 'itens' ? ESTOQUE : null;
+  if (!regra) return next(erro(404, 'Rota não encontrada'));
+  return regra(req, res, next);
+};
+const existentes = async (c, tipo) => (await c.query(tipo === 'veiculos' ? 'SELECT placa, chassi FROM veiculos' : 'SELECT codigo, descricao FROM itens')).rows;
+
+router.post('/importar/:tipo/arquivo', permissao, corpoArquivo, wrap(async (req, res) => {
+  if (!Buffer.isBuffer(req.body) || !req.body.length) throw erro(400, 'Envie um arquivo .xlsx');
+  res.json({ linhas: await imp.lerXlsx(req.body) });
+}));
+router.post('/importar/:tipo', permissao, corpoLinhas, wrap(async (req, res) => {
+  const { tipo } = req.params, b = req.body || {};
+  const linhas = Array.isArray(b.linhas) ? b.linhas.slice(0, 2100).map((l) => (Array.isArray(l) ? l.slice(0, 40).map((x) => txt(x, 200)) : [])) : imp.lerTexto(b.texto);
+  if (!linhas.length) throw erro(400, 'Nada para importar');
+  const s = imp.sugerir(tipo, linhas);
+  const mapa = b.mapa && typeof b.mapa === 'object' ? b.mapa : s.mapa;
+  const campos = imp.CAMPOS[tipo].map(([n, t]) => [n, t]);
+  if (!b.gravar) return res.json({ linhas, campos, colunas: s.colunas, mapa, registros: imp.analisar(tipo, s.dados, mapa, await existentes({ query: q }, tipo)) });
+  const total = await transacao(async (c) => {
+    await c.query(`LOCK TABLE ${tipo === 'veiculos' ? 'veiculos' : 'itens'} IN SHARE ROW EXCLUSIVE MODE`);
+    const novos = imp.analisar(tipo, s.dados, mapa, await existentes(c, tipo)).filter((r) => r.situacao === 'novo');
+    for (const r of novos) {
+      if (tipo === 'veiculos') {
+        const cols = ['placa', 'modelo', 'tipo', 'km', ...EXTRAS];
+        await c.query(`INSERT INTO veiculos (${cols}) VALUES (${cols.map((_, i) => '$' + (i + 1))})`, cols.map((k) => r[k]));
+      } else {
+        const id = (await c.query('INSERT INTO itens (codigo, descricao, unidade, local, minimo) VALUES ($1,$2,$3,$4,$5) RETURNING id', [r.codigo || null, r.descricao, r.unidade, r.local, r.minimo])).rows[0].id;
+        if (r.saldo > 0) await movimentar(c, { item: id, tipo: 'entrada', qtd: r.saldo, custo: r.custo, motivo: 'Saldo inicial (importação)', usuario: req.user.nome });
+        else if (r.custo > 0) await c.query('UPDATE itens SET custo_medio = $2 WHERE id = $1', [id, r.custo]);
+      }
+    }
+    return novos.length;
+  });
+  res.json({ ok: true, total });
 }));
 router.post('/itens', ESTOQUE, wrap(async (req, res) => {
   const b = req.body || {};
@@ -214,7 +257,7 @@ router.post('/os', wrap(async (req, res) => {
   const resp = req.user.perfil === 'mecanico' ? req.user.id : b.responsavel_id ? inteiro(b.responsavel_id, 'Responsável') : null;
   const id = await transacao(async (c) => {
     if (!(await c.query('SELECT 1 FROM veiculos WHERE id = $1 AND ativo', [veiculo])).rows[0]) throw erro(400, 'Veículo não encontrado');
-    const os = (await c.query(`INSERT INTO ordens (tipo, veiculo_id, km, responsavel_id, prioridade, parado, descricao, aberta_por) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+    const os = (await c.query(`INSERT INTO ordens (tipo, veiculo_id, km, responsavel_id, prioridade, parado, foi_parado, descricao, aberta_por) VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8) RETURNING id`,
       [tipo, veiculo, km, resp, um(b.prioridade, ['normal', 'alta', 'urgente'], 'normal'), !!b.parado, descricao, req.user.nome])).rows[0].id;
     if (km) await c.query('UPDATE veiculos SET km = GREATEST(km, $2) WHERE id = $1', [veiculo, km]);
     await incluirPecas(c, os, b.pecas || [], req.user.nome);
@@ -374,20 +417,7 @@ router.post('/os/:id/repedir', BALCAO, wrap(async (req, res) => {
   res.json({ ok: true });
 }));
 
-// ---------- painel ----------
-router.get('/painel', BALCAO, wrap(async (_req, res) => {
-  const [ind, agora, custo, baixo, compras] = await Promise.all([
-    q(`SELECT (SELECT COUNT(DISTINCT veiculo_id)::int FROM ordens WHERE parado AND status IN ('aberta','execucao')) AS parados,
-              (SELECT COUNT(*)::int FROM ordens WHERE status IN ('aberta','execucao')) AS abertas,
-              (SELECT COUNT(*)::int FROM itens WHERE ativo AND minimo > 0 AND saldo < minimo) AS abaixo,
-              (SELECT COUNT(*)::int FROM pedidos WHERE entrada_em IS NULL AND etapa <> 'cancelado') AS em_compra`),
-    q(`${LISTA_OS} WHERE o.status IN ('aberta','execucao') ${ORDEM} LIMIT 30`),
-    q(`SELECT o.tipo, SUM(x.qtd * x.custo_unit)::float AS total FROM os_itens x JOIN ordens o ON o.id = x.os_id
-        WHERE x.baixado_em >= date_trunc('month', now() AT TIME ZONE 'America/Sao_Paulo') AT TIME ZONE 'America/Sao_Paulo' GROUP BY o.tipo`),
-    q('SELECT descricao, saldo, minimo, unidade FROM itens WHERE ativo AND minimo > 0 AND saldo < minimo ORDER BY saldo / minimo LIMIT 8'),
-    q("SELECT id, numero_compras, etapa, erro FROM pedidos WHERE entrada_em IS NULL AND etapa IN ('entrega','recebido','enviando','cancelado') AND (etapa <> 'cancelado' OR criado_em > now() - interval '15 days') ORDER BY id LIMIT 8"),
-  ]);
-  res.json({ ...ind.rows[0], agora: agora.rows, custo: custo.rows, baixo: baixo.rows, compras: compras.rows });
-}));
+// ---------- painel, busca e preenchimento automático ----------
+require('./consultas')(router, { wrap, erro, inteiro, txt, BALCAO, LISTA_OS, ORDEM });
 
 module.exports = router;

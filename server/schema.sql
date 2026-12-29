@@ -46,3 +46,11 @@ CREATE TABLE IF NOT EXISTS movimentos (
   qtd NUMERIC(12,3) NOT NULL, custo_unit NUMERIC(12,2) NOT NULL DEFAULT 0, saldo_depois NUMERIC(12,3) NOT NULL,
   os_id INT REFERENCES ordens(id), pedido_id INT REFERENCES pedidos(id), motivo TEXT, usuario TEXT NOT NULL,
   criado_em TIMESTAMPTZ NOT NULL DEFAULT now());
+
+-- dados completos do veículo / máquina
+ALTER TABLE veiculos ADD COLUMN IF NOT EXISTS empresa TEXT, ADD COLUMN IF NOT EXISTS setor TEXT, ADD COLUMN IF NOT EXISTS ano TEXT,
+  ADD COLUMN IF NOT EXISTS cor TEXT, ADD COLUMN IF NOT EXISTS chassi TEXT, ADD COLUMN IF NOT EXISTS renavam TEXT,
+  ADD COLUMN IF NOT EXISTS motor TEXT, ADD COLUMN IF NOT EXISTS obs TEXT;
+-- guarda que o veículo ficou parado, mesmo depois de concluir a OS (indicador de tempo parado)
+ALTER TABLE ordens ADD COLUMN IF NOT EXISTS foi_parado BOOLEAN NOT NULL DEFAULT FALSE;
+UPDATE ordens SET foi_parado = TRUE WHERE parado AND NOT foi_parado;

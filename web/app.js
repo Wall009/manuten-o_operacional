@@ -116,32 +116,6 @@ function editarVeiculo(v, tipos) {
 }
 
 const TELAS = {
-  async painel() {
-    const d = await api('/painel');
-    const alerta = (cor, texto, acao) => `<div class="alerta"><i class="${cor}" aria-hidden="true"></i><div>${texto}</div>${acao}</div>`;
-    const ir = (href, t) => `<a class="btn sec sm" href="${href}">${t}</a>`;
-    const alertas = [];
-    d.agora.forEach((o) => { const dias = Math.floor((Date.now() - new Date(o.aberta_em)) / 86400000);
-      if (o.parado && (dias >= 1 || o.prioridade === 'urgente')) alertas.push(alerta('ruim', `<b>OS ${nOS(o.id)} · ${esc(o.placa)}</b> parado há ${dias || 'menos de 1'} dia(s)${o.etapa_compra ? ', esperando peça' : ''}`, ir('#/os/' + o.id, 'Abrir OS'))); });
-    (d.oleo || []).forEach((v) => alertas.push(alerta(v.estado === 'atrasada' ? 'ruim' : 'at', `<b>${esc(v.placa)}</b> · troca de óleo ${v.estado === 'atrasada' ? 'atrasada ' + un(-v.falta, v.medida) : 'vence em ' + un(v.falta, v.medida)}`, ir('#/oleo', 'Ver'))));
-    d.compras.forEach((p) => {
-      const nome = `<b>${esc(p.numero_compras ? 'Pedido ' + p.numero_compras : 'Pedido aguardando envio')}</b>`, link = ir(p.os_id ? '#/os/' + p.os_id : '#/compras', 'Ver pedido');
-      if (p.etapa === 'cancelado') alertas.push(alerta('ruim', `${nome} recusado no Compras`, link));
-      else if (p.erro) alertas.push(alerta('ruim', `${nome} não chegou ao Compras`, link));
-      else if (p.etapa === 'assinatura') alertas.push(alerta('at', `${nome} aguardando assinatura há ${p.dias} dia(s)`, link));
-      else if (['entrega', 'recebido'].includes(p.etapa)) alertas.push(alerta('at', `${nome} aprovado: conferir quando o material chegar`, ir('#/compras', 'Dar entrada')));
-    });
-    d.baixo.forEach((i) => alertas.push(alerta('at', `<b>${esc(i.descricao)}</b> · saldo ${n(i.saldo)}, mínimo ${n(i.minimo)}`, pode('almoxarife') ? `<button class="btn sec sm" data-repor="${i.id}">Pedir compra</button>` : ir('#/almox/' + i.id, 'Ver estoque'))));
-    return { html: `<div class="topo"><h1>Painel operacional</h1><a class="btn" href="#/nova">+ Abrir OS</a></div>
-      <div class="kpis">${[['Veículos parados', d.parados, 'os'], ['OS abertas', d.abertas, 'os'], ['Itens abaixo do mínimo', d.abaixo, 'almox'], ['Pedidos em compra', d.em_compra, 'compras']].map(([t, v, r]) => `<a class="card" href="#/${r}"><span class="sub">${t}</span><b>${v}</b></a>`).join('')}</div>
-      <div class="card"><h2>Precisa de ação hoje</h2>${alertas.join('') || '<p class="sub">Nada pendente.</p>'}</div>
-      <div class="graficos">${grafico('Custo de peças por veículo no mês', d.custo.map((x) => ({ t: x.placa, v: x.total, link: '#/veiculos/' + x.id })), brl, 'Nenhuma baixa este mês.')}
-        ${grafico('Tempo parado no mês', d.parado.map((x) => ({ t: x.placa, v: x.dias, link: '#/veiculos/' + x.id })), (v) => `${v.toLocaleString('pt-BR', { maximumFractionDigits: 1 })} dia(s)`, 'Nenhum veículo parado este mês.')}
-        ${grafico('Peças mais usadas no mês', d.pecas.map((x) => ({ t: x.descricao, v: x.qtd, u: x.unidade })), (v, x) => `${n(v)} ${esc(x.u)}`, 'Nenhuma baixa este mês.')}</div>
-      <div class="card"><h2>Na oficina agora</h2>${tabela(CAB_OS, d.agora.map(linhaOS), 'Nenhuma OS aberta.')}</div>`,
-    ligar: () => { ligarLinhas(); $$('[data-repor]').forEach((bt) => bt.onclick = () => reporItem(d.baixo.find((i) => i.id === +bt.dataset.repor))); }, auto: true };
-  },
-
   async os() {
     const lista = await api('/os');
     return { html: `<div class="topo"><h1>Ordens de serviço</h1><a class="btn" href="#/nova">+ Abrir OS</a></div>
@@ -429,7 +403,7 @@ const TELAS = {
   },
 };
 
-Object.assign(TELAS, TELAS_PNEUS, TELAS_OLEO);
+Object.assign(TELAS, TELAS_PNEUS, TELAS_OLEO, TELAS_PAINEL);
 
 const filtrosHtml = (id, texto, seletores = []) => `<div class="filtros" data-filtros="${id}"><input type="search" data-q placeholder="${texto}" aria-label="${texto}">${seletores.map(([k, todos, lista]) => `<select data-f="${k}" aria-label="${todos}">${opcoes([['', todos], ...lista])}</select>`).join('')}<span class="sub" data-n></span></div>`;
 const distintos = (lista, campo) => [...new Set(lista.map((x) => x[campo]).filter(Boolean))].sort().map((x) => [x, x]);
@@ -452,7 +426,7 @@ function ligarFiltros(id) {
 const ligarLinhas = () => $$('[data-ir]').forEach((tr) => tr.addEventListener('click', (e) => { if (!e.target.closest('a,button')) location.hash = tr.dataset.ir; }));
 const grafico = (titulo, lista, fmt, vazio) => {
   const max = Math.max(1e-9, ...lista.map((x) => x.v));
-  return `<div class="card graf"><h2>${titulo}</h2>${lista.map((x) => `<div class="linha entre"><span>${x.link ? `<a href="${x.link}">${esc(x.t)}</a>` : esc(x.t)}</span><b>${fmt(x.v, x)}</b></div><div class="barra"><i style="width:${Math.max(3, (x.v / max) * 100)}%"></i></div>`).join('') || `<p class="sub">${vazio}</p>`}</div>`;
+  return `<div class="card graf"><h2>${titulo}</h2>${lista.map((x) => `<div class="linha entre"><span>${x.id ? `<a href="#/veiculos/${x.id}" data-veiculo="${x.id}">${esc(x.t)}</a>` : x.link ? `<a href="${x.link}">${esc(x.t)}</a>` : esc(x.t)}</span><b>${fmt(x.v, x)}</b></div><div class="barra"><i style="width:${Math.max(3, (x.v / max) * 100)}%"></i></div>`).join('') || `<p class="sub">${vazio}</p>`}</div>`;
 };
 function reporItem(i) {
   modal('Pedir reposição', `<p>${esc(i.descricao)} — há ${n(i.saldo)}, mínimo ${n(i.minimo)}</p>${campo('qtd', 'Quantidade a comprar', Math.max(1, Math.round((i.minimo - i.saldo) * 1000) / 1000), 'required inputmode="decimal"')}`, (v) => api('/pedidos', { json: { itens: [{ item_id: i.id, qtd: v.qtd }] } }));
@@ -558,7 +532,7 @@ async function tela() {
     const [t, cont] = await Promise.all([TELAS[nome](id), eu.perfil === 'mecanico' ? {} : api('/contadores').catch(() => ({}))]);
     if (vez !== pedido) return; // o usuário já mudou de tela
     const rotaMenu = rota === 'importar' ? (id === 'itens' ? 'almox' : id) : rota === 'leituras' ? 'oleo' : rota;
-    app.innerHTML = `<div class="shell${ler('menu') === 'recolhido' ? ' recolhido' : ''}">${menu(rotaMenu, cont)}<main>${barraTopo}${t.html}</main></div>`;
+    app.innerHTML = `<div class="shell${ler('menu') === 'recolhido' ? ' recolhido' : ''}${nome === 'painel' ? ' tec' : ''}">${menu(rotaMenu, cont)}<main>${barraTopo}${t.html}</main></div>`;
     const shell = $('.shell');
     $('#recolher').onclick = () => { guardar('menu', shell.classList.toggle('recolhido') ? 'recolhido' : ''); };
     $('#abrir').onclick = () => shell.classList.add('aberto');
@@ -569,7 +543,7 @@ async function tela() {
     $('#senha').onclick = () => modal('Trocar minha senha', campo('atual', 'Senha atual', '', 'type="password" required') + campo('nova', 'Nova senha (mínimo 8)', '', 'type="password" required'), (v) => api('/senha', { json: v }));
     if (t.ligar) t.ligar();
     // atualização sozinha, sem atrapalhar quem está digitando ou com o menu aberto
-    if (t.auto) { const atualizar = () => ($('.modal, .shell.aberto') || document.activeElement.matches('input,select,textarea') || $$('[data-filtros] input, [data-filtros] select').some((e) => e.value) ? (relogio = setTimeout(atualizar, 30000)) : tela()); relogio = setTimeout(atualizar, 30000); }
+    if (t.auto) { const atualizar = () => ($('.modal, .shell.aberto, .gaveta') || document.activeElement.matches('input,select,textarea') || $$('[data-filtros] input, [data-filtros] select').some((e) => e.value) ? (relogio = setTimeout(atualizar, 30000)) : tela()); relogio = setTimeout(atualizar, 30000); }
   } catch (e) { if (eu) aviso(e.message); }
 }
 window.addEventListener('hashchange', () => { $$('.modal').forEach((m) => m.remove()); if (eu) tela(); });

@@ -47,3 +47,7 @@ No EasyPanel, em variáveis de ambiente do app da Oficina:
 - `TCFLEET_KEY`: o **valor** completo desse cabeçalho.
 
 O app consulta o TC Fleet ao iniciar e a cada 15 minutos (a primeira consulta traz os últimos 60 dias). Depois, na tela **Troca de óleo > Leituras e última troca**: ligue cada máquina ao cadastro, informe a última troca (ou importe a planilha) e resolva as leituras marcadas para conferir.
+
+## Centro de operação (1.5.0)
+
+O painel agora é escuro, com filtro de período e de veículo, mapa da frota, detalhe do veículo ao clicar, filtro de OS por tipo e tela cheia. Atualiza sozinho a cada 30 segundos (para enquanto o detalhe está aberto). Os mini gráficos mostram os últimos 7 dias de veículos parados, OS abertas e custo.

@@ -258,6 +258,13 @@ const url = (s) => `http://127.0.0.1:${s.address().port}`;
   o = await ver();
   assert.equal(o.suspeitas.filter((l) => l.placa === 'OLE3C33').length, 0);
   assert.equal(o.veiculos.find((v) => v.placa === 'OLE3C33').leitura, 499200);
+  // painel: filtros, mapa da frota e detalhe do veículo
+  for (const per of ['hoje', '7', 'mes', 'x']) await ok(of('GET', `/api/painel?periodo=${per}`));
+  const pn = await ok(of('GET', `/api/painel?veiculo=${cam}`));
+  assert.ok(pn.frota.length > 3 && pn.series.abertas.length === 7 && pn.agora.every((x) => x.veiculo_id === cam));
+  const det = await ok(of('GET', `/api/painel/veiculo/${cam}?periodo=7`));
+  assert.deepEqual([det.placa, det.medida, det.ultima], ['OLE1A11', 'km', 376300]);
+  assert.equal((await of('GET', '/api/painel/veiculo/999999')).s, 404);
   falso.close(); delete process.env.TCFLEET_KEY;
 
   console.log('Oficina + Compras: ok');

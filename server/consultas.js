@@ -3,36 +3,13 @@ const { q } = require('./db');
 const { situacao } = require('./oleo');
 const oleoVencendo = async () => (await q('SELECT * FROM veiculos WHERE ativo AND oleo_ultima IS NOT NULL AND leitura IS NOT NULL')).rows
   .map((v) => ({ id: v.id, placa: v.placa, ...situacao(v) })).filter((s) => ['vencendo', 'atrasada'].includes(s.estado)).sort((a, b) => a.falta - b.falta);
-const MES = "date_trunc('month', now() AT TIME ZONE 'America/Sao_Paulo') AT TIME ZONE 'America/Sao_Paulo'";
 
 module.exports = (router, { wrap, erro, inteiro, txt, BALCAO, LISTA_OS, ORDEM }) => {
+  require('./painel')(router, { wrap, erro, inteiro, BALCAO, LISTA_OS, ORDEM });
   router.get('/contadores', BALCAO, wrap(async (_req, res) => res.json({ oleo: (await oleoVencendo()).length, ...(await q(`SELECT
       (SELECT COUNT(*)::int FROM ordens WHERE status IN ('aberta','execucao')) AS os,
       (SELECT COUNT(*)::int FROM itens WHERE ativo AND minimo > 0 AND saldo < minimo) AS almox,
       (SELECT COUNT(*)::int FROM pedidos WHERE entrada_em IS NULL AND etapa <> 'cancelado') AS compras`)).rows[0] })));
-
-  router.get('/painel', BALCAO, wrap(async (_req, res) => {
-    const [ind, agora, custo, parado, pecas, baixo, compras] = await Promise.all([
-      q(`SELECT (SELECT COUNT(DISTINCT veiculo_id)::int FROM ordens WHERE parado AND status IN ('aberta','execucao')) AS parados,
-                (SELECT COUNT(*)::int FROM ordens WHERE status IN ('aberta','execucao')) AS abertas,
-                (SELECT COUNT(*)::int FROM itens WHERE ativo AND minimo > 0 AND saldo < minimo) AS abaixo,
-                (SELECT COUNT(*)::int FROM pedidos WHERE entrada_em IS NULL AND etapa <> 'cancelado') AS em_compra`),
-      q(`${LISTA_OS} WHERE o.status IN ('aberta','execucao') ${ORDEM} LIMIT 30`),
-      q(`SELECT v.id, v.placa, SUM(x.qtd * x.custo_unit)::float AS total FROM os_itens x JOIN ordens o ON o.id = x.os_id JOIN veiculos v ON v.id = o.veiculo_id
-          WHERE x.baixado_em >= ${MES} GROUP BY v.id ORDER BY total DESC LIMIT 5`),
-      q(`SELECT v.id, v.placa, (SUM(EXTRACT(EPOCH FROM (COALESCE(o.concluida_em, now()) - GREATEST(o.aberta_em, ${MES})))) / 86400)::float AS dias
-          FROM ordens o JOIN veiculos v ON v.id = o.veiculo_id
-          WHERE o.foi_parado AND o.status <> 'cancelada' AND COALESCE(o.concluida_em, now()) >= ${MES} GROUP BY v.id ORDER BY dias DESC LIMIT 5`),
-      q(`SELECT i.descricao, i.unidade, SUM(-m.qtd)::float AS qtd FROM movimentos m JOIN itens i ON i.id = m.item_id
-          WHERE m.tipo = 'saida' AND m.os_id IS NOT NULL AND m.criado_em >= ${MES} GROUP BY i.id ORDER BY qtd DESC LIMIT 5`),
-      q(`SELECT i.id, i.descricao, i.saldo, i.minimo, i.unidade FROM itens i WHERE i.ativo AND i.minimo > 0 AND i.saldo < i.minimo
-          AND NOT EXISTS (SELECT 1 FROM pedido_itens pi JOIN pedidos p ON p.id = pi.pedido_id WHERE pi.item_id = i.id AND p.entrada_em IS NULL AND p.etapa <> 'cancelado')
-          ORDER BY i.saldo / i.minimo LIMIT 6`),
-      q(`SELECT p.id, p.os_id, p.numero_compras, p.etapa, p.erro, EXTRACT(DAY FROM now() - p.criado_em)::int AS dias FROM pedidos p
-          WHERE p.entrada_em IS NULL AND (p.etapa <> 'cancelado' OR p.criado_em > now() - interval '15 days') ORDER BY p.id LIMIT 12`),
-    ]);
-    res.json({ ...ind.rows[0], agora: agora.rows, custo: custo.rows, parado: parado.rows, pecas: pecas.rows, baixo: baixo.rows, compras: compras.rows, oleo: await oleoVencendo() });
-  }));
 
   // busca geral: veículo, OS, peça e pedido
   router.get('/busca', wrap(async (req, res) => {

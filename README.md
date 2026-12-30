@@ -51,3 +51,9 @@ O app consulta o TC Fleet ao iniciar e a cada 15 minutos (a primeira consulta tr
 ## Centro de operação (1.5.0)
 
 O painel agora é escuro, com filtro de período e de veículo, mapa da frota, detalhe do veículo ao clicar, filtro de OS por tipo e tela cheia. Atualiza sozinho a cada 30 segundos (para enquanto o detalhe está aberto). Os mini gráficos mostram os últimos 7 dias de veículos parados, OS abertas e custo.
+
+## 1.6.0
+- Valor unitário da peça ao abrir a OS (vem preenchido quando o estoque já tem custo; é opcional). Entra no custo da OS e do painel.
+- Botão **Editar** na OS, com histórico de quem mudou o quê. Encarregado e admin editam tudo; o mecânico corrige descrição e km.
+- Troca de óleo com km e data retroativos: marque "Esta troca já foi feita" na Nova OS, ou informe o km ao concluir.
+

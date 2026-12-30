@@ -97,3 +97,5 @@ tr[data-pneu]{cursor:pointer}tr[data-pneu]:hover{background:#f0f6f2}#detalhe[hid
 .ciclo{height:12px;border-radius:8px;background:var(--linha)}.ciclo i{display:block;height:12px;border-radius:8px;background:var(--cor);box-shadow:0 0 12px var(--cor)}.ciclo.ruim{--cor:#ff6b5e}.ciclo.at{--cor:#ffc247}.ciclo.ok{--cor:#2ee57f}
 html:fullscreen .tec nav{display:none}html:fullscreen{background:#07120c}
 @media(max-width:1000px){.b-frota,.b-meio{grid-template-columns:1fr}}
+.peca .tot b{display:block;font-size:15px;color:var(--texto);padding:9px 0;white-space:nowrap}.peca [data-valor]{min-width:90px}
+#nova.feita [data-para],#nova.feita .largo>h2+p{display:none}

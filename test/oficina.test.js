@@ -265,6 +265,40 @@ const url = (s) => `http://127.0.0.1:${s.address().port}`;
   const det = await ok(of('GET', `/api/painel/veiculo/${cam}?periodo=7`));
   assert.deepEqual([det.placa, det.medida, det.ultima], ['OLE1A11', 'km', 376300]);
   assert.equal((await of('GET', '/api/painel/veiculo/999999')).s, 404);
+  // 1.6.0: valor na OS, edição com histórico e troca de óleo retroativa
+  await ok(of('POST', '/api/veiculos', { placa: 'RET1A11', ativo: true }));
+  const ret = await vid('RET1A11');
+  ab('RET1A11', 'ODOMETER', 386601, 0.1);
+  await ok(of('POST', '/api/oleo/atualizar', {}));
+  await ok(of('POST', '/api/oleo/informar', { itens: [{ veiculo_id: ret, ultima: '370900' }] }));
+  const auto = (await ver()).veiculos.find((v) => v.id === ret).os_id;
+  assert.ok(auto);
+  const base0 = { tipo: 'oleo', veiculo_id: ret, descricao: 'Troca feita', ja_feita: true, km: '380.150', data_troca: '18/12/2026' };
+  assert.equal((await of('POST', '/api/os', base0)).s, 409, 'com OS aberta, conclui nela');
+  assert.equal((await of('POST', `/api/os/${auto}/acao`, { acao: 'concluir', km: '999999' })).s, 400);
+  await ok(of('POST', `/api/os/${auto}/acao`, { acao: 'concluir', km: '380.150', data_troca: '18/12/2026' }));
+  const oleoDe = async () => (await ver()).veiculos.find((v) => v.id === ret);
+  let r = await oleoDe();
+  assert.deepEqual([r.ultima, r.ultima_em, r.proxima, r.estado], [380150, '2026-12-18', 395150, 'em_dia']);
+  // corrigir o km da OS corrige a troca
+  await ok(of('PUT', `/api/os/${auto}`, { km: '381000' }));
+  assert.equal((await oleoDe()).ultima, 381000);
+  // troca mais antiga vai para o histórico e não substitui
+  const velha = await ok(of('POST', '/api/os', { ...base0, km: '375000', data_troca: '01/12/2026', pecas: [{ descricao: 'Filtro avulso', qtd: 2, valor: '48,50' }] }));
+  let dv = await ok(of('GET', `/api/os/${velha.id}`));
+  assert.deepEqual([dv.status, dv.custo, dv.itens[0].baixado_em !== null, dv.pedidos.length], ['concluida', 97, true, 0]);
+  assert.equal((await oleoDe()).ultima, 381000);
+  // valor aparece antes da baixa; edição registra quem mudou
+  const nv = await ok(of('POST', '/api/os', { tipo: 'corretiva', veiculo_id: ret, descricao: 'Cubo', pecas: [{ descricao: 'Junta nova', qtd: 2, valor: '35,50' }] }));
+  dv = await ok(of('GET', `/api/os/${nv.id}`));
+  assert.equal(dv.custo, 71);
+  await ok(of('PUT', `/api/os/${nv.id}`, { prioridade: 'urgente', descricao: 'Cubo traseiro', pecas: [{ id: dv.itens[0].id, valor: '40' }] }));
+  dv = await ok(of('GET', `/api/os/${nv.id}`));
+  assert.deepEqual([dv.prioridade, dv.custo, dv.log.length], ['urgente', 80, 3]);
+  assert.equal((await of('PUT', `/api/os/${nv.id}`, { pecas: [{ id: dv.itens[0].id, qtd: 9 }] })).s, 409, 'no Compras a quantidade não muda');
+  assert.equal((await mec('PUT', `/api/os/${velha.id}`, { descricao: 'x' })).s, 403);
+  assert.equal((await mec('PUT', `/api/os/${nv.id}`, { prioridade: 'normal' })).s, 403);
+  assert.equal((await ok(of('GET', `/api/painel?veiculo=${ret}`))).custo_total, 177);
   falso.close(); delete process.env.TCFLEET_KEY;
 
   console.log('Oficina + Compras: ok');

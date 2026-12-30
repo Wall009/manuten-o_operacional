@@ -12,6 +12,10 @@ const ETAPAS = [['enviando', 'Enviado'], ['assinatura', 'Assinatura'], ['cotacao
 let eu = null, base = null;
 const ler = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 const guardar = (k, v) => { try { localStorage.setItem(k, v); } catch { /* sem armazenamento */ } };
+const numero = (t) => { let x = String(t ?? '').replace(/R\$|\s/g, ''); if (x.includes(',')) x = x.replace(/\./g, '').replace(',', '.'); return Number(x) || 0; };
+const dec = (v) => Number(v).toFixed(2).replace('.', ',');
+const hojeBR = () => new Date().toLocaleDateString('pt-BR');
+const diaBR = (d) => (d ? String(d).slice(0, 10).split('-').reverse().join('/') : '');
 const semAcento = (t) => String(t).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
 async function api(url, opt = {}) {
@@ -141,6 +145,7 @@ const TELAS = {
       <div class="largo auto" id="auto" hidden></div>
       ${selecao('tipo', 'Tipo de OS', Object.entries(TIPO), 'corretiva')}
       ${campo('km', 'Km atual', '', 'inputmode="numeric"')}
+      <div class="largo auto" id="retro" hidden><label><input type="checkbox" name="ja_feita"> Esta troca já foi feita (salvar como concluída)</label><label id="datatroca" hidden>Data da troca<input name="data_troca" placeholder="dd/mm/aaaa" value="${hojeBR()}"></label><p class="sub">Informe no campo de km o km (ou as horas) de quando a troca foi feita. O que houver no estoque é baixado; nada é enviado ao Compras.</p></div>
       ${eu.perfil === 'mecanico' ? '' : selecao('responsavel_id', 'Responsável', [['', 'Qualquer um'], ...equipe])}
       ${selecao('prioridade', 'Prioridade', [['normal', 'Normal'], ['alta', 'Alta'], ['urgente', 'Urgente']])}
       <label class="largo"><input type="checkbox" name="parado"> Veículo parado</label>
@@ -150,7 +155,7 @@ const TELAS = {
     ligar: () => {
       const f = $('#nova'), lerPecas = ligarPecas(f), placa = $('#placa');
       const escolhido = () => { const t = semAcento(placa.value.trim()).replace(/[\s-]/g, ''); return ativos.find((v) => rotulo(v) === placa.value) || ativos.find((v) => semAcento(v.placa).replace(/-/g, '') === t); };
-      const contar = () => { const q = $$('[data-para]', f).filter((e) => e.textContent.includes('Compras')).length;
+      const contar = () => { const q = f.classList.contains('feita') ? 0 : $$('[data-para]', f).filter((e) => e.textContent.includes('Compras')).length;
         $('#salvar').textContent = q ? `Salvar OS e enviar ${q} item(ns) ao Compras` : 'Salvar OS'; };
       let vez = 0, kmPosto = '';
       const servicos = [];
@@ -191,7 +196,15 @@ const TELAS = {
           <p><b>Peças em 90 dias</b><br>${brl(d.gasto90)}</p>
           ${d.emCompra.length ? `<p class="tag at">Já há compra aberta</p><p>${d.emCompra.map((x) => `${esc(x.descricao)} (${esc(x.numero_compras || 'enviando')})`).join('<br>')}</p>` : ''}`;
       };
-      const tentar = () => { montarPneus().catch((e) => aviso(e.message)); return preencher().catch((e) => aviso(e.message)); };
+      const retro = () => {
+        const ehOleo = f.elements.tipo.value === 'oleo', feita = ehOleo && f.elements.ja_feita.checked, km = f.elements.km;
+        $('#retro').hidden = !ehOleo; $('#datatroca').hidden = !feita; km.required = feita; f.classList.toggle('feita', feita);
+        km.closest('label').firstChild.textContent = feita ? 'Km (ou horas) da troca' : 'Km atual';
+        if (feita && km.value === kmPosto) { km.value = ''; kmPosto = ''; }
+      };
+      f.elements.ja_feita.onchange = () => { retro(); contar(); };
+      const tentar = () => { retro(); montarPneus().catch((e) => aviso(e.message)); return preencher().then(retro).catch((e) => aviso(e.message)); };
+      retro();
       placa.onchange = tentar; f.elements.tipo.onchange = tentar;
       f.addEventListener('input', (e) => { const linha = e.target.closest('.peca'); if (linha) delete linha.dataset.auto; contar(); });
       f.addEventListener('click', () => setTimeout(contar));
@@ -219,14 +232,14 @@ const TELAS = {
     const soma = o.tempos.reduce((s, t) => s + (new Date(t.fim || Date.now()) - new Date(t.inicio)), 0);
     const horas = `${Math.floor(soma / 3600000)}h ${String(Math.floor(soma / 60000) % 60).padStart(2, '0')}min`;
     const situacao = (x) => {
-      if (x.baixado_em) return '<span class="tag ok">Baixada</span>';
+      if (x.baixado_em) return x.destino === 'compra' ? '<span class="tag ok">Registrada</span> <span class="sub">sem baixa de estoque</span>' : '<span class="tag ok">Baixada</span>';
       if (x.destino === 'estoque') return `<span class="tag">No estoque</span>${viva && pode('almoxarife') ? ` <button class="btn sm" data-baixa="${x.id}">Baixar</button>` : ''}${viva && pode('almoxarife', 'encarregado') ? ` <button class="btn sec sm" data-tira="${x.id}">Retirar</button>` : ''}`;
       const p = o.pedidos.find((y) => y.id === x.pedido_id);
       if (!p || p.etapa === 'cancelado') return '<span class="tag ruim">Pendente, sem pedido</span>';
       return `<span class="tag at">Em compra ${esc(p.numero_compras || '')}</span>`;
     };
     const solta = o.itens.some((x) => x.destino === 'compra' && !o.pedidos.some((p) => p.id === x.pedido_id && p.etapa !== 'cancelado'));
-    return { html: `<div class="topo"><div><h1>OS ${nOS(o.id)} · ${esc(o.placa)}</h1><div class="sub">${TIPO[o.tipo]} · ${esc(o.modelo)} · ${o.km ? n(o.km) + ' km · ' : ''}aberta por ${esc(o.aberta_por)} em ${data(o.aberta_em)}</div></div><div class="linha">${statusOS(o)}${prio(o)}</div></div>
+    return { html: `<div class="topo"><div><h1>OS ${nOS(o.id)} · ${esc(o.placa)}</h1><div class="sub">${TIPO[o.tipo]} · ${esc(o.modelo)} · ${o.km ? n(o.km) + ' km · ' : ''}aberta por ${esc(o.aberta_por)} em ${data(o.aberta_em)}</div></div><div class="linha">${statusOS(o)}${prio(o)}${pode('encarregado') || (viva && (eu.perfil !== 'mecanico' || !o.responsavel_id || o.responsavel_id === eu.id)) ? `<a class="btn sec" href="#/editar/${o.id}">✎ Editar</a>` : ''}</div></div>
       ${viva ? `<div class="card linha">${meuTempo ? '<button class="btn sec" data-acao="pausar">⏸ Pausar</button>' : '<button class="btn" data-acao="iniciar">▶ Iniciar</button>'}
         <button class="btn" data-acao="concluir">✔ Concluir</button><button class="btn sec" id="pedir">+ Peça</button>
         <label class="btn sec" style="margin:0">📷 Foto<input type="file" id="foto" accept="image/*" capture="environment" hidden></label>
@@ -234,13 +247,20 @@ const TELAS = {
       <div class="card"><h2>Serviço / defeito</h2><p>${esc(o.descricao)}</p>${o.solucao ? `<h2>O que foi feito</h2><p>${esc(o.solucao)}</p>` : ''}</div>
       ${o.pedidos.map((p) => `<div class="card"><h2>Compra desta OS · ${esc(p.numero_compras || 'enviando')}</h2>${barra(p)}<div class="sub">${p.fornecedor ? 'Fornecedor: ' + esc(p.fornecedor) : ''}${p.entrada_parcial ? ' · entrega parcial' : ''}</div></div>`).join('')}
       ${o.tipo === 'pneu' ? `<div class="card"><h2>Pneus</h2>${viva ? '<div id="pneubox"><p class="sub">Carregando pneus…</p></div>' : tabela(['Posição', 'Serviço', 'Sai', 'Entra ou vai para'], o.pneus.map((s) => `<tr><td>${POS[s.posicao]}</td><td>${SERV[s.servico]}</td><td>${esc(s.sai_fogo || '—')}</td><td>${esc(s.destino ? POS[s.destino] : s.entra_fogo || '—')}</td></tr>`), 'Nenhum serviço de pneu.')}${viva ? '<p class="sub">Os pneus mudam de lugar quando a OS é concluída.</p>' : ''}</div>` : ''}
-      <div class="card"><h2>Peças</h2>${tabela(['Peça', 'Qtd', 'Situação', 'Custo'], o.itens.map((x) => `<tr><td>${esc(x.descricao)}${x.almox ? `<div class="sub">${esc(x.almox)}</div>` : ''}</td><td>${n(x.qtd)} ${esc(x.unidade)}</td><td>${situacao(x)}</td><td>${x.custo_unit == null ? '—' : brl(x.qtd * x.custo_unit)}</td></tr>`), 'Nenhuma peça.')}
+      <div class="card"><h2>Peças</h2>${tabela(['Peça', 'Qtd', 'Situação', 'Custo'], o.itens.map((x) => `<tr><td>${esc(x.descricao)}${x.almox ? `<div class="sub">${esc(x.almox)}</div>` : ''}</td><td>${n(x.qtd)} ${esc(x.unidade)}</td><td>${situacao(x)}</td><td>${(x.custo_unit ?? x.valor) == null ? '—' : brl(x.qtd * (x.custo_unit ?? x.valor))}${x.custo_unit == null && x.valor != null ? '<div class="sub">previsto</div>' : ''}</td></tr>`), 'Nenhuma peça.')}
         ${solta && viva && pode('almoxarife', 'encarregado') ? '<p><button class="btn sec" id="repedir">Pedir de novo o que está pendente</button></p>' : ''}<p><b>Total em peças: ${brl(o.custo)}</b></p></div>
       <div class="card"><h2>Tempo de serviço · ${horas}</h2>${tabela(['Quem', 'Início', 'Fim'], o.tempos.map((t) => `<tr><td>${esc(t.nome)}</td><td>${data(t.inicio)}</td><td>${t.fim ? data(t.fim) : 'em andamento'}</td></tr>`), 'Ainda não iniciada.')}</div>
+      ${o.log.length ? `<div class="card"><h2>Histórico de alterações</h2>${tabela(['Quando', 'Quem', 'O que mudou'], o.log.map((l) => `<tr><td>${data(l.quando)}</td><td>${esc(l.quem)}</td><td>${esc(l.texto)}</td></tr>`), '')}</div>` : ''}
       ${o.fotos.length ? `<div class="card fotos"><h2>Fotos</h2>${o.fotos.map((f) => `<a href="/api/fotos/${f.id}" target="_blank"><img src="/api/fotos/${f.id}" alt="Foto enviada por ${esc(f.enviado_por)}"></a>`).join('')}</div>` : ''}`,
     ligar: () => {
       $$('[data-acao]').forEach((bt) => clique(bt, async () => {
         const acao = bt.dataset.acao; let solucao = '';
+        if (acao === 'concluir' && o.tipo === 'oleo') {
+          const h = o.medida === 'h';
+          modal('Concluir troca de óleo', campo('km', h ? 'Horas da troca' : 'Km da troca', Math.round(o.leitura || o.km || 0) || '', 'inputmode="numeric" required') + campo('data_troca', 'Data da troca', hojeBR(), 'required') + campo('solucao', 'O que foi feito (opcional)'),
+            (v) => api(`/os/${o.id}/acao`, { json: { ...v, acao } }));
+          return false;
+        }
         if (acao === 'concluir') { solucao = prompt('O que foi feito? (opcional)'); if (solucao === null) return false; }
         if (acao === 'cancelar' && !confirm(o.pedidos.length ? 'Cancelar a OS? O pedido já enviado continua no Compras: recuse-o lá também.' : 'Cancelar a OS?')) return false;
         await api(`/os/${o.id}/acao`, { json: { acao, solucao } });
@@ -258,6 +278,49 @@ const TELAS = {
       if ($('#pedir')) $('#pedir').onclick = () => { let ler; const m = modal('Adicionar peças', blocoPecas(), () => api(`/os/${o.id}/pecas`, { json: { pecas: ler() } })); ler = ligarPecas(m); };
       if ($('#foto')) $('#foto').onchange = async (e) => {
         try { const foto = await reduzir(e.target.files[0]); await api(`/os/${o.id}/fotos`, { body: foto, tipo: 'image/jpeg' }); await tela(); } catch (er) { aviso(er.message); }
+      };
+    } };
+  },
+
+  async editar(id) {
+    const [o, b] = await Promise.all([api('/os/' + id), api('/base')]);
+    base = b;
+    const viva = !['concluida', 'cancelada'].includes(o.status), chefe = pode('encarregado');
+    const equipe = base.equipe.filter((u) => u.perfil === 'mecanico' || u.id === o.responsavel_id).map((u) => [u.id, u.nome]);
+    const veiculos = base.veiculos.filter((v) => v.ativo || v.id === o.veiculo_id).map((v) => [v.id, [v.placa, v.tipo, v.modelo].filter(Boolean).join(' · ')]);
+    const noCompras = (x) => x.destino === 'compra' && !x.baixado_em && o.pedidos.some((p) => p.id === x.pedido_id && p.etapa !== 'cancelado' && !p.entrada_em);
+    const travada = (x) => !viva || !!x.baixado_em || noCompras(x);
+    const oleoFeito = o.tipo === 'oleo' && o.status === 'concluida';
+    return { html: `<div class="topo"><h1>Editar OS ${nOS(o.id)}</h1><div class="linha"><a class="btn sec" href="#/os/${o.id}">Cancelar</a><button class="btn" form="editar">Salvar alterações</button></div></div>
+      <form id="editar"><div class="card"><h2>Informações da OS</h2><div class="grade">
+        ${chefe && viva ? selecao('veiculo_id', 'Veículo', veiculos, o.veiculo_id) + selecao('tipo', 'Tipo de OS', Object.entries(TIPO), o.tipo) : ''}
+        ${campo('km', oleoFeito ? (o.medida === 'h' ? 'Horas da troca' : 'Km da troca') : 'Km atual', o.km ?? '', 'inputmode="numeric"')}
+        ${chefe && oleoFeito ? campo('data_troca', 'Data da troca', diaBR(o.feita_em || o.concluida_em), 'placeholder="dd/mm/aaaa"') : ''}
+        ${chefe ? selecao('responsavel_id', 'Responsável', [['', 'Qualquer um'], ...equipe], o.responsavel_id ?? '') + selecao('prioridade', 'Prioridade', [['normal', 'Normal'], ['alta', 'Alta'], ['urgente', 'Urgente']], o.prioridade) : ''}
+        ${chefe && viva ? `<label class="largo"><input type="checkbox" name="parado" ${o.parado ? 'checked' : ''}> Veículo parado</label>` : ''}
+        <label class="largo">Serviço ou defeito<textarea name="descricao" rows="3" required>${esc(o.descricao)}</textarea></label>
+        ${chefe ? `<label class="largo">O que foi feito<textarea name="solucao" rows="2">${esc(o.solucao || '')}</textarea></label>` : ''}</div></div>
+      ${chefe ? `<div class="card"><h2>Peças</h2><p class="sub">Peça já baixada ou no Compras: dá para corrigir o valor, a quantidade não muda.</p>${tabela(['Peça', 'Qtd', 'Valor unitário (R$)', 'Total', ''], o.itens.map((x) => `<tr data-item-os="${x.id}"><td><b>${esc(x.descricao)}</b><div class="sub">${x.baixado_em ? 'baixada' : noCompras(x) ? 'no Compras' : x.destino === 'estoque' ? 'no estoque' : 'pendente'}</div></td>
+          <td><input data-qtd value="${String(x.qtd).replace('.', ',')}" inputmode="decimal" style="width:80px" aria-label="Quantidade" ${travada(x) ? 'disabled' : ''}></td>
+          <td><input data-valor value="${(x.custo_unit ?? x.valor) == null ? '' : dec(x.custo_unit ?? x.valor)}" inputmode="decimal" style="width:120px" aria-label="Valor unitário"></td>
+          <td data-tot></td><td>${travada(x) ? '' : '<button type="button" class="btn sec sm" data-retirar>Retirar</button>'}</td></tr>`), 'Nenhuma peça.')}
+        <div class="linha entre">${viva ? '<button type="button" class="btn sec" id="maispeca">+ Peça</button>' : '<span></span>'}<p>Total em peças: <b data-total></b></p></div></div>` : ''}</form>`,
+    ligar: () => {
+      const f = $('#editar'), retiradas = new Set();
+      const somar = () => {
+        let total = 0;
+        $$('[data-item-os]').forEach((tr) => { const fora = retiradas.has(tr.dataset.itemOs), v = numero($('[data-qtd]', tr).value) * numero($('[data-valor]', tr).value); $('[data-tot]', tr).textContent = fora ? 'retirada' : brl(v); if (!fora) total += v; });
+        if ($('[data-total]')) $('[data-total]').textContent = brl(total);
+      };
+      somar(); f.addEventListener('input', somar);
+      $$('[data-retirar]').forEach((bt) => bt.onclick = () => { const k = bt.closest('tr').dataset.itemOs; if (retiradas.has(k)) retiradas.delete(k); else retiradas.add(k); bt.textContent = retiradas.has(k) ? 'Desfazer' : 'Retirar'; somar(); });
+      if ($('#maispeca')) $('#maispeca').onclick = () => { let ler; const m = modal('Adicionar peças', blocoPecas(), () => api(`/os/${o.id}/pecas`, { json: { pecas: ler() } })); ler = ligarPecas(m); };
+      f.onsubmit = async (e) => {
+        e.preventDefault();
+        const corpo = Object.fromEntries(new FormData(f));
+        if (chefe && viva) corpo.parado = !!corpo.parado;
+        if (chefe) corpo.pecas = $$('[data-item-os]').map((tr) => (retiradas.has(tr.dataset.itemOs) ? { id: +tr.dataset.itemOs, retirar: true } : { id: +tr.dataset.itemOs, qtd: $('[data-qtd]', tr).disabled ? undefined : $('[data-qtd]', tr).value, valor: $('[data-valor]', tr).value }));
+        try { await api(`/os/${o.id}`, { method: 'PUT', json: corpo }); aviso('Alterações salvas'); location.hash = '#/os/' + o.id; } catch (er) { aviso(er.message); }
       };
     } };
   },
@@ -469,19 +532,29 @@ function formItem(titulo, html, item, salvar) {
 }
 
 // ---------- linhas de peça (nova OS, peça extra, pedido para estoque) ----------
-const blocoPecas = (soCompra) => `<div class="largo"><h2>Peças</h2>${soCompra ? '' : '<p class="sub">O que tem no almoxarifado escolhido fica reservado; o que falta vai para o Compras.</p>'}<div data-pecas></div><p><button type="button" class="btn sec sm" data-mais>+ Peça</button></p></div>`;
+const blocoPecas = (soCompra) => `<div class="largo"><h2>Peças</h2>${soCompra ? '' : '<p class="sub">O que tem no almoxarifado escolhido fica reservado; o que falta vai para o Compras.</p>'}<div data-pecas></div><div class="linha entre"><p><button type="button" class="btn sec sm" data-mais>+ Peça</button></p>${soCompra ? '' : '<p>Total em peças: <b data-total>R$ 0,00</b></p>'}</div></div>`;
 function ligarPecas(el, soCompra) {
   const caixa = $('[data-pecas]', el), linhas = new Map();
   const livre = (i, a) => Math.max(0, (i.saldos[a] || 0) - (i.reservados[a] || 0));
+  const somar = () => {
+    if (soCompra) return;
+    let total = 0;
+    $$('.peca', caixa).forEach((d) => { const v = numero($('[data-qtd]', d).value) * numero($('[data-valor]', d).value); $('[data-tot]', d).textContent = v > 0 ? brl(v) : '—'; total += v || 0; });
+    $('[data-total]', el).textContent = brl(total);
+  };
   const nova = () => {
     const d = document.createElement('div'); d.className = 'peca';
     d.innerHTML = `<label class="grande">Item do estoque<input data-item placeholder="Digite o nome ou código"></label><label class="grande">Ou descreva o que não está na lista<input data-desc></label>
-      ${soCompra ? '' : `<label>Almoxarifado<select data-almox>${opcoes(lugares())}</select></label>`}<label>Qtd<input data-qtd inputmode="decimal" value="1"></label><span class="sub" data-para></span><button type="button" class="btn sec sm" data-x aria-label="Remover">✕</button>`;
+      ${soCompra ? '' : `<label>Almoxarifado<select data-almox>${opcoes(lugares())}</select></label>`}<label>Qtd<input data-qtd inputmode="decimal" value="1"></label>${soCompra ? '' : '<label>Valor unitário (R$)<input data-valor inputmode="decimal" placeholder="0,00"></label><label class="tot">Total<b data-tot>—</b></label>'}<span class="sub" data-para></span><button type="button" class="btn sec sm" data-x aria-label="Remover">✕</button>`;
     caixa.appendChild(d);
     const ver = () => {
       const i = sel.item;
       $('[data-desc]', d).disabled = !!i;
       if (soCompra) return;
+      // item escolhido traz o custo que o estoque já tem
+      const campoValor = $('[data-valor]', d), dono = i ? String(i.id) : '';
+      if (d.dataset.dono !== dono) { d.dataset.dono = dono; campoValor.value = i && i.custo_medio > 0 ? dec(i.custo_medio) : ''; }
+      somar();
       const a = $('[data-almox]', d).value, tem = i ? livre(i, a) : 0;
       const falta = +String($('[data-qtd]', d).value).replace(',', '.') - tem;
       const outro = i && falta > 0 && base.almoxarifados.find((x) => String(x.id) !== a && livre(i, x.id) > 0);
@@ -489,12 +562,12 @@ function ligarPecas(el, soCompra) {
     };
     const sel = seletorItem($('[data-item]', d), () => ver());
     d.addEventListener('input', ver);
-    $('[data-x]', d).onclick = () => { linhas.delete(d); d.remove(); };
+    $('[data-x]', d).onclick = () => { linhas.delete(d); d.remove(); somar(); };
     linhas.set(d, sel); ver();
     return { d, sel, ver };
   };
   $('[data-mais]', el).onclick = nova;
-  const lerLinhas = () => $$('.peca', caixa).map((d) => ({ item_id: linhas.get(d).item?.id || null, almox_id: $('[data-almox]', d)?.value, descricao: $('[data-desc]', d).value || (linhas.get(d).item ? '' : $('[data-item]', d).value), qtd: $('[data-qtd]', d).value })).filter((p) => p.item_id || p.descricao.trim());
+  const lerLinhas = () => $$('.peca', caixa).map((d) => ({ item_id: linhas.get(d).item?.id || null, almox_id: $('[data-almox]', d)?.value, descricao: $('[data-desc]', d).value || (linhas.get(d).item ? '' : $('[data-item]', d).value), qtd: $('[data-qtd]', d).value, valor: $('[data-valor]', d)?.value })).filter((p) => p.item_id || p.descricao.trim());
   lerLinhas.adicionar = async (p) => {
     const { d, sel, ver } = nova();
     d.dataset.auto = '1';
@@ -531,7 +604,7 @@ async function tela() {
   try {
     const [t, cont] = await Promise.all([TELAS[nome](id), eu.perfil === 'mecanico' ? {} : api('/contadores').catch(() => ({}))]);
     if (vez !== pedido) return; // o usuário já mudou de tela
-    const rotaMenu = rota === 'importar' ? (id === 'itens' ? 'almox' : id) : rota === 'leituras' ? 'oleo' : rota;
+    const rotaMenu = rota === 'importar' ? (id === 'itens' ? 'almox' : id) : rota === 'leituras' ? 'oleo' : rota === 'editar' ? 'os' : rota;
     app.innerHTML = `<div class="shell${ler('menu') === 'recolhido' ? ' recolhido' : ''}${nome === 'painel' ? ' tec' : ''}">${menu(rotaMenu, cont)}<main>${barraTopo}${t.html}</main></div>`;
     const shell = $('.shell');
     $('#recolher').onclick = () => { guardar('menu', shell.classList.toggle('recolhido') ? 'recolhido' : ''); };

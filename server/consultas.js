@@ -1,6 +1,7 @@
 'use strict';
 const { q } = require('./db');
 const { situacao } = require('./oleo');
+const { UNIT, CONTA, DATA } = require('./valores');
 const oleoVencendo = async () => (await q('SELECT * FROM veiculos WHERE ativo AND oleo_ultima IS NOT NULL AND leitura IS NOT NULL')).rows
   .map((v) => ({ id: v.id, placa: v.placa, ...situacao(v) })).filter((s) => ['vencendo', 'atrasada'].includes(s.estado)).sort((a, b) => a.falta - b.falta);
 
@@ -34,9 +35,9 @@ module.exports = (router, { wrap, erro, inteiro, txt, BALCAO, LISTA_OS, ORDEM })
     if (!veiculo) throw erro(404, 'Veículo não encontrado');
     const tipo = ['oleo', 'preventiva', 'corretiva', 'pneu'].includes(req.query.tipo) ? req.query.tipo : null;
     const [oleo, ordens, gasto, abertas, sugeridas] = await Promise.all([
-      q("SELECT km, concluida_em FROM ordens WHERE veiculo_id = $1 AND tipo = 'oleo' AND status = 'concluida' ORDER BY concluida_em DESC LIMIT 1", [id]),
+      q("SELECT km, COALESCE(feita_em + time '12:00', concluida_em) AS concluida_em FROM ordens WHERE veiculo_id = $1 AND tipo = 'oleo' AND status = 'concluida' ORDER BY 2 DESC LIMIT 1", [id]),
       q('SELECT id, tipo, descricao, status, km, aberta_em FROM ordens WHERE veiculo_id = $1 ORDER BY id DESC LIMIT 10', [id]),
-      q("SELECT COALESCE(SUM(x.qtd * x.custo_unit), 0)::float AS total FROM os_itens x JOIN ordens o ON o.id = x.os_id WHERE o.veiculo_id = $1 AND x.baixado_em > now() - interval '90 days'", [id]),
+      q(`SELECT COALESCE(SUM(x.qtd * ${UNIT}), 0)::float AS total FROM os_itens x JOIN ordens o ON o.id = x.os_id WHERE o.veiculo_id = $1 AND ${CONTA('o')} AND ${DATA('o')} > now() - interval '90 days'`, [id]),
       q(`SELECT x.descricao, p.numero_compras FROM os_itens x JOIN ordens o ON o.id = x.os_id JOIN pedidos p ON p.id = x.pedido_id
           WHERE o.veiculo_id = $1 AND p.entrada_em IS NULL AND p.etapa <> 'cancelado' AND NOT x.removido`, [id]),
       // peças da última OS concluída do mesmo tipo: primeiro deste veículo, depois de outro do mesmo modelo.

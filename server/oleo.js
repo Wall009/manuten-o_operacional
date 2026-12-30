@@ -82,11 +82,19 @@ async function abrirOS(c) {
 }
 const recalcular = () => transacao(async (c) => { await processar(c); return abrirOS(c); });
 
-// chamado ao concluir uma OS de óleo: recomeça a contagem
+// chamado ao concluir (ou corrigir) uma OS de óleo: a troca mais nova manda
 async function concluiu(c, os) {
   const v = (await c.query('SELECT * FROM veiculos WHERE id = $1 FOR UPDATE', [os.veiculo_id])).rows[0];
-  const feita = medidaDe(v) === 'km' ? Math.max(v.leitura || 0, os.km || 0) : v.leitura || 0;
-  if (feita > 0) await c.query("UPDATE veiculos SET oleo_ultima = $2, oleo_ultima_em = (now() AT TIME ZONE 'America/Sao_Paulo')::date, leitura = COALESCE(leitura, $2) WHERE id = $1", [v.id, feita]);
+  const feita = os.km > 0 ? os.km : v.leitura || 0;
+  if (!(feita > 0) || (v.oleo_ultima != null && feita < v.oleo_ultima && v.oleo_os !== os.id)) return false;
+  await c.query("UPDATE veiculos SET oleo_ultima = $2, oleo_ultima_em = COALESCE($3::date, (now() AT TIME ZONE 'America/Sao_Paulo')::date), oleo_os = $4, leitura = COALESCE(leitura, $2) WHERE id = $1", [v.id, feita, os.feita_em || null, os.id]);
+  return true;
+}
+// o TC Fleet só sabe o km do último abastecimento: aceita até um dia de rodagem acima dele
+async function conferirKm(c, veiculoId, km) {
+  const v = (await c.query('SELECT placa, tcfleet_nome, leitura, leitura_em FROM veiculos WHERE id = $1', [veiculoId])).rows[0];
+  const medida = medidaDe(v), regra = REGRA[medida];
+  if (v.leitura_em && km > v.leitura + regra.porDia) throw erro(400, `${fmt(km)} ${regra.un} é maior que a leitura atual do veículo (${fmt(v.leitura)} ${regra.un})`);
 }
 
 let emCurso = null;
@@ -162,7 +170,7 @@ async function informar(c, item) {
     ultima = valorDe(item.ultima, `${v.placa}, última troca`);
     if (v.leitura != null && ultima > v.leitura) throw erro(400, `${v.placa}: a última troca (${fmt(ultima)}) é maior que a leitura atual (${fmt(v.leitura)}). Corrija a leitura primeiro.`);
   }
-  if (ultima != null) await c.query('UPDATE veiculos SET oleo_ultima = $2, oleo_ultima_em = $3 WHERE id = $1', [v.id, ultima, item.agora ? new Date().toISOString().slice(0, 10) : dataDe(item.data)]);
+  if (ultima != null) await c.query('UPDATE veiculos SET oleo_ultima = $2, oleo_ultima_em = $3, oleo_os = NULL WHERE id = $1', [v.id, ultima, item.agora ? new Date().toISOString().slice(0, 10) : dataDe(item.data)]);
   if (item.intervalo != null && item.intervalo !== '') {
     const i = Math.round(valorDe(item.intervalo, `${v.placa}, intervalo`));
     if (i < 10 || i > 200000) throw erro(400, `${v.placa}: intervalo fora do esperado`);
@@ -249,4 +257,4 @@ function rotas(router, { wrap, inteiro, so }) {
     res.json({ ok: true });
   }));
 }
-module.exports = { situacao, medidaDe, processar, abrirOS, recalcular, sincronizar, concluiu, rotas, REGRA };
+module.exports = { conferirKm, dataDe, situacao, medidaDe, processar, abrirOS, recalcular, sincronizar, concluiu, rotas, REGRA };

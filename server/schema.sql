@@ -105,3 +105,10 @@ CREATE TABLE IF NOT EXISTS leituras (
 ALTER TABLE leituras ADD COLUMN IF NOT EXISTS anterior NUMERIC(12,1); -- última leitura que o TC Fleet tinha
 CREATE INDEX IF NOT EXISTS leituras_status ON leituras (status);
 CREATE TABLE IF NOT EXISTS estado (chave TEXT PRIMARY KEY, valor TEXT, quando TIMESTAMPTZ NOT NULL DEFAULT now());
+
+-- 1.6.0: valor informado na OS, data real do serviço e histórico de alterações
+ALTER TABLE os_itens ADD COLUMN IF NOT EXISTS valor NUMERIC(12,2);
+ALTER TABLE ordens ADD COLUMN IF NOT EXISTS feita_em DATE;
+ALTER TABLE veiculos ADD COLUMN IF NOT EXISTS oleo_os INT; -- OS que registrou a última troca
+CREATE TABLE IF NOT EXISTS os_log (
+  id SERIAL PRIMARY KEY, os_id INT NOT NULL REFERENCES ordens(id), quem TEXT NOT NULL, quando TIMESTAMPTZ NOT NULL DEFAULT now(), texto TEXT NOT NULL);

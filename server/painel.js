@@ -2,6 +2,7 @@
 // Centro de operação: indicadores, mapa da frota e detalhe de um veículo.
 const { q } = require('./db');
 const { situacao } = require('./oleo');
+const { UNIT, CONTA, DATA } = require('./valores');
 
 const TZ = "'America/Sao_Paulo'";
 const HOJE = `date_trunc('day', now() AT TIME ZONE ${TZ}) AT TIME ZONE ${TZ}`;
@@ -21,10 +22,10 @@ module.exports = (router, { wrap, erro, inteiro, BALCAO, LISTA_OS, ORDEM }) => {
                 (SELECT COUNT(*)::int FROM ordens WHERE aberta_em >= ${HOJE} AND ${so('veiculo_id')}) AS novas_hoje,
                 (SELECT COUNT(*)::int FROM itens WHERE ativo AND minimo > 0 AND saldo < minimo) AS abaixo,
                 (SELECT COUNT(*)::int FROM pedidos WHERE entrada_em IS NULL AND etapa <> 'cancelado') AS em_compra,
-                (SELECT COALESCE(SUM(x.qtd * x.custo_unit),0)::float FROM os_itens x JOIN ordens o ON o.id = x.os_id WHERE x.baixado_em >= ${ini} AND ${so('o.veiculo_id')}) AS custo_total`, p),
+                (SELECT COALESCE(SUM(x.qtd * ${UNIT}),0)::float FROM os_itens x JOIN ordens o ON o.id = x.os_id WHERE ${CONTA('o')} AND ${DATA('o')} >= ${ini} AND ${so('o.veiculo_id')}) AS custo_total`, p),
       q(`${LISTA_OS} WHERE o.status IN ('aberta','execucao') AND ${so('o.veiculo_id')} ${ORDEM} LIMIT 100`, p),
-      q(`SELECT v.id, v.placa, SUM(x.qtd * x.custo_unit)::float AS total FROM os_itens x JOIN ordens o ON o.id = x.os_id JOIN veiculos v ON v.id = o.veiculo_id
-          WHERE x.baixado_em >= ${ini} AND ${so('v.id')} GROUP BY v.id ORDER BY total DESC LIMIT 5`, p),
+      q(`SELECT v.id, v.placa, SUM(x.qtd * ${UNIT})::float AS total FROM os_itens x JOIN ordens o ON o.id = x.os_id JOIN veiculos v ON v.id = o.veiculo_id
+          WHERE ${CONTA('o')} AND ${DATA('o')} >= ${ini} AND ${so('v.id')} GROUP BY v.id ORDER BY total DESC LIMIT 5`, p),
       q(`SELECT v.id, v.placa, (SUM(EXTRACT(EPOCH FROM (COALESCE(o.concluida_em, now()) - GREATEST(o.aberta_em, ${ini})))) / 86400)::float AS dias
           FROM ordens o JOIN veiculos v ON v.id = o.veiculo_id
           WHERE o.foi_parado AND o.status <> 'cancelada' AND COALESCE(o.concluida_em, now()) >= ${ini} AND ${so('v.id')} GROUP BY v.id ORDER BY dias DESC LIMIT 5`, p),
@@ -44,8 +45,8 @@ module.exports = (router, { wrap, erro, inteiro, BALCAO, LISTA_OS, ORDEM }) => {
       q(`SELECT (SELECT COUNT(DISTINCT veiculo_id)::int FROM ordens WHERE foi_parado AND status <> 'cancelada' AND aberta_em < d.fim AND (concluida_em IS NULL OR concluida_em >= d.fim) AND ${so('veiculo_id')}) AS parados,
                 (SELECT COUNT(*)::int FROM ordens WHERE status <> 'cancelada' AND aberta_em < d.fim AND (concluida_em IS NULL OR concluida_em >= d.fim) AND ${so('veiculo_id')}) AS abertas
           FROM ${DIAS} ORDER BY d.g DESC`, p),
-      q(`SELECT (SELECT COALESCE(SUM(x.qtd * x.custo_unit),0)::float FROM os_itens x JOIN ordens o ON o.id = x.os_id
-                  WHERE x.baixado_em >= ${ini} AND x.baixado_em < d.fim AND ${so('o.veiculo_id')}) AS v FROM ${DIAS} ORDER BY d.g DESC`, p),
+      q(`SELECT (SELECT COALESCE(SUM(x.qtd * ${UNIT}),0)::float FROM os_itens x JOIN ordens o ON o.id = x.os_id
+                  WHERE ${CONTA('o')} AND ${DATA('o')} >= ${ini} AND ${DATA('o')} < d.fim AND ${so('o.veiculo_id')}) AS v FROM ${DIAS} ORDER BY d.g DESC`, p),
     ]);
     const vivos = frota.rows.map((v) => ({ v, s: situacao(v) }));
     const oleo = vivos.filter(({ v, s }) => ['vencendo', 'atrasada'].includes(s.estado) && (!veiculo || v.id === veiculo))
@@ -65,7 +66,7 @@ module.exports = (router, { wrap, erro, inteiro, BALCAO, LISTA_OS, ORDEM }) => {
     if (!v) throw erro(404, 'Veículo não encontrado');
     const [os, num, leituras] = await Promise.all([
       q(`SELECT id, tipo, status, parado FROM ordens WHERE veiculo_id = $1 AND ${ABERTA} ORDER BY id`, [id]),
-      q(`SELECT (SELECT COALESCE(SUM(x.qtd * x.custo_unit),0)::float FROM os_itens x JOIN ordens o ON o.id = x.os_id WHERE o.veiculo_id = $1 AND x.baixado_em >= ${ini}) AS custo,
+      q(`SELECT (SELECT COALESCE(SUM(x.qtd * ${UNIT}),0)::float FROM os_itens x JOIN ordens o ON o.id = x.os_id WHERE o.veiculo_id = $1 AND ${CONTA('o')} AND ${DATA('o')} >= ${ini}) AS custo,
                 (SELECT COALESCE(SUM(EXTRACT(EPOCH FROM (COALESCE(concluida_em, now()) - GREATEST(aberta_em, ${ini})))) / 86400, 0)::float FROM ordens
                   WHERE veiculo_id = $1 AND foi_parado AND status <> 'cancelada' AND COALESCE(concluida_em, now()) >= ${ini}) AS dias_parado`, [id]),
       q("SELECT valor FROM leituras WHERE veiculo_id = $1 AND status = 'ok' ORDER BY data DESC LIMIT 8", [id]),

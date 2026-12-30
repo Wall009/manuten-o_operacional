@@ -4,6 +4,7 @@ const { migrate } = require('./db');
 const auth = require('./auth');
 const api = require('./api');
 const { sincronizar } = require('./compras');
+const oleo = require('./oleo');
 
 async function criarApp() {
   await migrate();
@@ -38,6 +39,8 @@ if (require.main === module) {
     app.listen(porta, () => console.log(`Oficina AA na porta ${porta}`));
     sincronizar();
     setInterval(sincronizar, 30000);
+    oleo.sincronizar();
+    setInterval(oleo.sincronizar, 15 * 60000);
   }).catch((e) => { console.error('Falha ao iniciar:', e); process.exit(1); });
 }
 module.exports = { criarApp };

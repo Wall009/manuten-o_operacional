@@ -190,6 +190,76 @@ const url = (s) => `http://127.0.0.1:${s.address().port}`;
   assert.ok((await ok(of('GET', `/api/pneus/${(await todos())['0512'].id}`))).eventos.length >= 3);
   assert.equal((await ok(of('GET', '/api/busca?q=0457'))).pneus.length, 1);
 
+  // troca de óleo: leituras de um TC Fleet de mentira, OS automática e correções
+  let abastecimentos = [];
+  const falso = require('http').createServer((req, res) => {
+    if (req.headers.authorization !== 'chave-de-teste' || !req.headers['x-slug-company']) { res.statusCode = 401; return res.end('{}'); }
+    const u = new URL(req.url, 'http://x'), n = +u.searchParams.get('page'), por = +u.searchParams.get('count');
+    const ord = [...abastecimentos].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return res.end(JSON.stringify({ data: ord.slice((n - 1) * por, n * por), totalPages: Math.ceil(ord.length / por) }));
+  });
+  await new Promise((r) => falso.listen(0, r));
+  Object.assign(process.env, { TCFLEET_URL: `http://127.0.0.1:${falso.address().port}`, TCFLEET_KEY: 'errada' });
+  assert.match((await ok(of('POST', '/api/oleo/atualizar', {}))).erro, /recusou a chave/);
+  process.env.TCFLEET_KEY = 'chave-de-teste';
+  let seq = 0;
+  const ab = (nome, tipo, valor, dias) => abastecimentos.push({ _id: 'a' + (seq += 1), createdAt: new Date(Date.now() - dias * 86400000).toISOString(),
+    vehicle: { info: { plate: nome, typeAverage: tipo }, [tipo === 'HOURMETER' ? 'hourmeter' : 'odometer']: valor } });
+  await ok(of('POST', '/api/veiculos', { placa: 'OLE1A11', ativo: true }));
+  await ok(of('POST', '/api/veiculos', { placa: 'ESC-09', ativo: true }));
+  const vid = async (p) => (await ok(of('GET', '/api/base'))).veiculos.find((v) => v.placa === p).id;
+  const cam = await vid('OLE1A11'), maq = await vid('ESC-09');
+  ab('OLE1A11', 'ODOMETER', 376000, 3); ab('OLE1A11', 'ODOMETER', 37600, 2); ab('OLE1A11', 'ODOMETER', 376300, 1);
+  ab('ESCAVADEIRA JCB', 'HOURMETER', 2887, 1); ab('OUTRA', 'HOURMETER', 0, 1);
+  assert.equal((await ok(of('POST', '/api/oleo/atualizar', {}))).novas, 4);
+  assert.equal((await ok(of('POST', '/api/oleo/atualizar', {}))).novas, 0);
+  const ver = async () => { const d = await ok(of('GET', '/api/oleo')); return { ...d, c: d.veiculos.find((v) => v.id === cam), m: d.veiculos.find((v) => v.id === maq) }; };
+  let o = await ver();
+  assert.deepEqual([o.c.leitura, o.c.estado, o.suspeitas.length, o.suspeitas[0].motivo, o.soltas[0].nome], [376300, 'sem_troca', 1, 'Voltou para trás', 'ESCAVADEIRA JCB']);
+  await ok(of('POST', `/api/oleo/leituras/${o.suspeitas[0].id}`, { acao: 'ignorar' }));
+  await ok(of('POST', '/api/oleo/ligar', { nome: 'escavadeira  jcb', veiculo_id: maq }));
+  assert.equal((await of('POST', '/api/oleo/informar', { itens: [{ veiculo_id: cam, ultima: '900000' }] })).s, 400);
+  const pl = await ok(of('POST', '/api/oleo/importar', { texto: 'Placa\tKm\tData\nOLE-1A11\t362.000\t10/11/2026\nZZZ\t1\t', gravar: true }));
+  assert.equal(pl.bons, 1, JSON.stringify(pl));
+  await ok(of('POST', '/api/oleo/informar', { itens: [{ veiculo_id: maq, agora: true }] }));
+  o = await ver();
+  assert.deepEqual([o.c.estado, o.c.proxima, o.c.falta, o.c.ultima_em, o.m.medida, o.m.estado, o.m.proxima], ['vencendo', 377000, 700, '2026-11-10', 'h', 'em_dia', 3137]);
+  assert.ok(o.c.os_id, 'abre a OS sozinho');
+  await ok(of('POST', '/api/oleo/atualizar', {}));
+  assert.equal((await ok(of('GET', '/api/os'))).filter((x) => x.veiculo_id === cam).length, 1, 'não duplica');
+  assert.equal((await ok(of('GET', '/api/painel'))).oleo.length, 1);
+  assert.equal((await ok(of('GET', '/api/contadores'))).oleo, 1);
+  // concluir recomeça a contagem
+  await ok(of('POST', `/api/os/${o.c.os_id}/acao`, { acao: 'concluir' }));
+  o = await ver();
+  assert.deepEqual([o.c.ultima, o.c.proxima, o.c.estado, o.c.os_id], [376300, 391300, 'em_dia', null]);
+  // máquina: salto fica para conferir, "está certo" aceita e abre a OS atrasada
+  ab('ESCAVADEIRA JCB', 'HOURMETER', 49648, 0.5);
+  await ok(of('POST', '/api/oleo/atualizar', {}));
+  o = await ver();
+  assert.equal(o.suspeitas[0].motivo, 'Salto grande demais'); assert.equal(o.m.leitura, 2887);
+  await ok(of('POST', `/api/oleo/leituras/${o.suspeitas[0].id}`, { acao: 'corrigir', valor: '3.140' }));
+  o = await ver();
+  assert.deepEqual([o.m.leitura, o.m.estado], [3140, 'atrasada']); assert.ok(o.m.os_id);
+  // cancelada não reabre no mesmo ciclo
+  await ok(of('POST', `/api/os/${o.m.os_id}/acao`, { acao: 'cancelar' }));
+  await ok(of('POST', '/api/oleo/atualizar', {}));
+  assert.equal((await ver()).m.os_id, null);
+  // primeira leitura errada: a anterior guardada no TC Fleet denuncia
+  await ok(of('POST', '/api/veiculos', { placa: 'OLE2B22', ativo: true }));
+  ab('OLE2B22', 'ODOMETER', 554, 0.2); abastecimentos.at(-1).vehicle.info.lastOdometer = 202085;
+  await ok(of('POST', '/api/oleo/atualizar', {}));
+  assert.ok((await ver()).suspeitas.some((l) => l.placa === 'OLE2B22' && l.motivo === 'Muito diferente da anterior no TC Fleet'));
+  // histórico longo: nada antigo demais entra e uso normal não vira suspeita
+  await ok(of('POST', '/api/veiculos', { placa: 'OLE3C33', ativo: true }));
+  for (let d = 400; d >= 1; d -= 2) ab('OLE3C33', 'ODOMETER', 500000 - d * 400, d);
+  const lidas = (await ok(of('POST', '/api/oleo/atualizar', {}))).novas;
+  assert.ok(lidas >= 25 && lidas <= 31, `lidas ${lidas}`);
+  o = await ver();
+  assert.equal(o.suspeitas.filter((l) => l.placa === 'OLE3C33').length, 0);
+  assert.equal(o.veiculos.find((v) => v.placa === 'OLE3C33').leitura, 499200);
+  falso.close(); delete process.env.TCFLEET_KEY;
+
   console.log('Oficina + Compras: ok');
   srvOf.close(); srvCc.close(); await dbo.pool.end(); await dbc.pool.end(); process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

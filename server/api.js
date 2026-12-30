@@ -8,6 +8,8 @@ const { sincronizarAgora } = require('./compras');
 const { identificacao, EXTRAS } = require('./veiculo');
 const imp = require('./importar');
 const pneus = require('./pneus');
+const oleo = require('./oleo');
+const { nomeDe } = require('./tcfleet');
 
 const router = express.Router();
 const erro = (status, msg) => Object.assign(new Error(msg), { status });
@@ -74,6 +76,7 @@ router.post('/veiculos', CHEFIA, wrap(async (req, res) => {
   if (!placa) throw erro(400, 'Informe uma placa (ABC1D23) ou um código de máquina (ESC-01)');
   const cols = ['placa', 'modelo', 'tipo', 'km', 'ativo'], v = [placa, txt(b.modelo, 80), txt(b.tipo, 40), Math.round(naoNeg(b.km, 'Km')), b.ativo !== false];
   for (const c of EXTRAS) if (b[c] !== undefined) { cols.push(c); v.push(txt(b[c], 200)); }
+  if (b.tcfleet_nome !== undefined) { cols.push('tcfleet_nome'); v.push(nomeDe(b.tcfleet_nome) || null); }
   if (b.pneus_config !== undefined) { cols.push('pneus_config'); v.push([6, 10].includes(+b.pneus_config) ? +b.pneus_config : null); }
   if (b.id) await q(`UPDATE veiculos SET ${cols.map((c, i) => `${c}=$${i + 1}`)} WHERE id=$${cols.length + 1}`, [...v, inteiro(b.id, 'Veículo')]);
   else await q(`INSERT INTO veiculos (${cols}) VALUES (${cols.map((_, i) => '$' + (i + 1))})`, v);
@@ -84,7 +87,7 @@ router.post('/veiculos', CHEFIA, wrap(async (req, res) => {
 const corpoArquivo = express.raw({ type: 'application/octet-stream', limit: '6mb' });
 const corpoLinhas = express.json({ limit: '8mb' });
 const permissao = (req, res, next) => {
-  const regra = req.params.tipo === 'veiculos' ? CHEFIA : req.params.tipo === 'itens' ? ESTOQUE : req.params.tipo === 'pneus' ? BALCAO : null;
+  const regra = req.params.tipo === 'veiculos' ? CHEFIA : req.params.tipo === 'itens' ? ESTOQUE : req.params.tipo === 'pneus' ? BALCAO : req.params.tipo === 'oleo' ? CHEFIA : null;
   if (!regra) return next(erro(404, 'Rota não encontrada'));
   return regra(req, res, next);
 };
@@ -98,6 +101,7 @@ router.post('/importar/:tipo/arquivo', permissao, corpoArquivo, wrap(async (req,
 }));
 router.post('/importar/:tipo', permissao, corpoLinhas, wrap(async (req, res) => {
   const { tipo } = req.params, b = req.body || {};
+  if (!imp.CAMPOS[tipo]) throw erro(404, 'Rota não encontrada');
   const linhas = Array.isArray(b.linhas) ? b.linhas.slice(0, 20100).map((l) => (Array.isArray(l) ? l.slice(0, 40).map((x) => txt(x, 200)) : [])) : imp.lerTexto(b.texto);
   if (!linhas.length) throw erro(400, 'Nada para importar');
   const s = imp.sugerir(tipo, linhas);
@@ -409,6 +413,7 @@ router.post('/os/:id/acao', wrap(async (req, res) => {
         WHERE x.os_id = $1 AND NOT x.removido AND x.baixado_em IS NULL AND (x.destino = 'estoque' OR x.pedido_id IS NULL OR (p.entrada_em IS NULL AND p.etapa <> 'cancelado'))`, [id])).rows[0].n;
       if (falta) throw erro(409, `Há ${falta} peça(s) sem baixa ou ainda em compra`);
       await pneus.aplicar(c, o, u.nome);
+      if (o.tipo === 'oleo') await oleo.concluiu(c, o);
       await fecharTempos(c, 'os_id = $1', id);
       await c.query("UPDATE ordens SET status = 'concluida', parado = FALSE, concluida_em = now(), solucao = $2 WHERE id = $1", [id, txt((req.body || {}).solucao, 2000)]);
     } else if (acao === 'cancelar') {
@@ -536,6 +541,7 @@ router.post('/os/:id/repedir', BALCAO, wrap(async (req, res) => {
 
 // ---------- pneus ----------
 pneus.rotas(router, { wrap, inteiro, so });
+oleo.rotas(router, { wrap, inteiro, so });
 
 // ---------- painel, busca e preenchimento automático ----------
 require('./consultas')(router, { wrap, erro, inteiro, txt, BALCAO, LISTA_OS, ORDEM });

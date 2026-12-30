@@ -68,6 +68,7 @@ function telaLogin() {
 }
 
 const ICONES = {
+  oleo: 'M12 3c4 5 6 8 6 11a6 6 0 11-12 0c0-3 2-6 6-11z',
   pneus: 'M12 3a9 9 0 100 18 9 9 0 000-18zM12 8a4 4 0 100 8 4 4 0 000-8z',
   painel: 'M4 4h7v7H4zM13 4h7v4h-7zM13 10h7v10h-7zM4 13h7v7H4z', os: 'M7 3h10v3H7zM5 5h14v16H5zM8 11h8M8 15h6', minhas: 'M7 3h10v3H7zM5 5h14v16H5zM8 11h8M8 15h6',
   nova: 'M12 5v14M5 12h14', veiculos: 'M2 7h12v9H2zM14 10h5l3 3v3h-8M6 19a2 2 0 100-4 2 2 0 000 4zM17 19a2 2 0 100-4 2 2 0 000 4z',
@@ -78,7 +79,7 @@ const icone = (r) => `<svg aria-hidden="true" width="20" height="20" viewBox="0 
 function menu(rota, cont) {
   const itens = eu.perfil === 'mecanico'
     ? [['minhas', 'Minhas OS'], ['nova', 'Abrir OS']]
-    : [['painel', 'Painel'], ['os', 'Ordens de serviço'], ['veiculos', 'Veículos e máquinas'], ['pneus', 'Pneus'], ['almox', 'Almoxarifado'], ['compras', 'Pedidos de compra'], ...(eu.perfil === 'admin' ? [['usuarios', 'Usuários']] : [])];
+    : [['painel', 'Painel'], ['os', 'Ordens de serviço'], ['veiculos', 'Veículos e máquinas'], ['pneus', 'Pneus'], ['oleo', 'Troca de óleo'], ['almox', 'Almoxarifado'], ['compras', 'Pedidos de compra'], ...(eu.perfil === 'admin' ? [['usuarios', 'Usuários']] : [])];
   const atual = rota === 'nova' && eu.perfil !== 'mecanico' ? 'os' : rota;
   return `<nav id="lado" aria-label="Menu"><div class="marca"><img src="/logo.png" alt="Grupo AA Alternativa"><span>Oficina e Almoxarifado</span></div>
     ${itens.map(([r, t]) => `<a href="#/${r}" class="${atual === r ? 'on' : ''}" title="${t}">${icone(r)}<span>${t}</span>${cont[r] ? `<em>${cont[r]}</em>` : ''}</a>`).join('')}
@@ -110,7 +111,7 @@ function ligarBusca() {
 
 function editarVeiculo(v, tipos) {
   const extras = [['empresa', 'Empresa'], ['setor', 'Setor'], ['ano', 'Ano'], ['cor', 'Cor'], ['chassi', 'Chassi'], ['renavam', 'Renavam'], ['motor', 'Motor'], ['obs', 'Observação']];
-  modal(v.id ? 'Editar veículo' : 'Novo veículo', `<div class="grade">${campo('placa', 'Placa ou código (ex.: ESC-01)', v.placa, 'required')}${campo('tipo', 'Tipo', v.tipo, 'list="tipos"')}<datalist id="tipos">${tipos.map(([t]) => `<option value="${esc(t)}"></option>`).join('')}</datalist>${campo('modelo', 'Modelo', v.modelo)}${campo('km', 'Km', v.km || 0, 'inputmode="numeric"')}${extras.map(([c, t]) => campo(c, t, v[c] || '')).join('')}${selecao('pneus_config', 'Pneus (sem o estepe)', [['', 'Não informado'], ['6', '6 (toco)'], ['10', '10 (truck)']], v.pneus_config)}${v.id ? selecao('ativo', 'Situação', [['1', 'Ativo'], ['', 'Inativo']], v.ativo ? '1' : '') : ''}</div>`,
+  modal(v.id ? 'Editar veículo' : 'Novo veículo', `<div class="grade">${campo('placa', 'Placa ou código (ex.: ESC-01)', v.placa, 'required')}${campo('tipo', 'Tipo', v.tipo, 'list="tipos"')}<datalist id="tipos">${tipos.map(([t]) => `<option value="${esc(t)}"></option>`).join('')}</datalist>${campo('modelo', 'Modelo', v.modelo)}${campo('km', 'Km', v.km || 0, 'inputmode="numeric"')}${extras.map(([c, t]) => campo(c, t, v[c] || '')).join('')}${selecao('pneus_config', 'Pneus (sem o estepe)', [['', 'Não informado'], ['6', '6 (toco)'], ['10', '10 (truck)']], v.pneus_config)}${campo('tcfleet_nome', 'Nome no TC Fleet (só máquinas)', v.tcfleet_nome || '')}${v.id ? selecao('ativo', 'Situação', [['1', 'Ativo'], ['', 'Inativo']], v.ativo ? '1' : '') : ''}</div>`,
     (d) => api('/veiculos', { json: { ...d, id: v.id, ativo: v.id ? !!d.ativo : true } }));
 }
 
@@ -122,6 +123,7 @@ const TELAS = {
     const alertas = [];
     d.agora.forEach((o) => { const dias = Math.floor((Date.now() - new Date(o.aberta_em)) / 86400000);
       if (o.parado && (dias >= 1 || o.prioridade === 'urgente')) alertas.push(alerta('ruim', `<b>OS ${nOS(o.id)} · ${esc(o.placa)}</b> parado há ${dias || 'menos de 1'} dia(s)${o.etapa_compra ? ', esperando peça' : ''}`, ir('#/os/' + o.id, 'Abrir OS'))); });
+    (d.oleo || []).forEach((v) => alertas.push(alerta(v.estado === 'atrasada' ? 'ruim' : 'at', `<b>${esc(v.placa)}</b> · troca de óleo ${v.estado === 'atrasada' ? 'atrasada ' + un(-v.falta, v.medida) : 'vence em ' + un(v.falta, v.medida)}`, ir('#/oleo', 'Ver'))));
     d.compras.forEach((p) => {
       const nome = `<b>${esc(p.numero_compras ? 'Pedido ' + p.numero_compras : 'Pedido aguardando envio')}</b>`, link = ir(p.os_id ? '#/os/' + p.os_id : '#/compras', 'Ver pedido');
       if (p.etapa === 'cancelado') alertas.push(alerta('ruim', `${nome} recusado no Compras`, link));
@@ -372,7 +374,7 @@ const TELAS = {
     base = b; const v = d.veiculo;
     const dado = (t, x) => `<div><span class="sub">${t}</span><br>${esc(x || '—')}</div>`;
     return { html: `<div class="topo"><div><h1>${esc(v.placa)}</h1><div class="sub">${[v.tipo, v.modelo].filter(Boolean).map(esc).join(' · ')}</div></div><div class="linha">${pode('encarregado') ? '<button class="btn sec" id="editar">Editar cadastro</button>' : ''}<a class="btn" href="#/nova/${v.id}">Abrir OS</a></div></div>
-      <div class="card"><div class="grade dados">${dado('Empresa', v.empresa)}${dado('Setor', v.setor)}${dado('Ano', v.ano)}${dado('Cor', v.cor)}${dado('Chassi', v.chassi)}${dado('Renavam', v.renavam)}${dado('Motor', v.motor)}${dado('Km atual', v.km ? n(v.km) : 'Não informado')}${dado('Última troca de óleo', d.oleo ? data(d.oleo.concluida_em) : 'Sem registro')}${dado('Peças em 90 dias', brl(d.gasto90))}${dado('Observação', v.obs)}</div></div>
+      <div class="card"><div class="grade dados">${dado('Empresa', v.empresa)}${dado('Setor', v.setor)}${dado('Ano', v.ano)}${dado('Cor', v.cor)}${dado('Chassi', v.chassi)}${dado('Renavam', v.renavam)}${dado('Motor', v.motor)}${dado('Km atual', v.km ? n(v.km) : 'Não informado')}${dado('Última troca de óleo', v.oleo_ultima != null ? `${n(Math.round(v.oleo_ultima))}${v.oleo_ultima_em ? ' em ' + String(v.oleo_ultima_em).slice(0, 10).split('-').reverse().join('/') : ''}` : d.oleo ? data(d.oleo.concluida_em) : 'Sem registro')}${dado('Peças em 90 dias', brl(d.gasto90))}${dado('Observação', v.obs)}</div></div>
       <div class="card"><h2>Ordens de serviço</h2>${tabela(['OS', 'Tipo', 'Serviço', 'Aberta em'], d.ordens.map((o) => `<tr data-ir="#/os/${o.id}"><td><a href="#/os/${o.id}">${nOS(o.id)}</a></td><td>${TIPO[o.tipo]}</td><td>${esc(o.descricao.slice(0, 80))}</td><td>${data(o.aberta_em)}</td></tr>`), 'Nenhuma OS para este veículo.')}</div>`,
     ligar: () => { ligarLinhas(); if ($('#editar')) $('#editar').onclick = () => editarVeiculo(v, distintos(base.veiculos, 'tipo')); } };
   },
@@ -427,7 +429,7 @@ const TELAS = {
   },
 };
 
-Object.assign(TELAS, TELAS_PNEUS);
+Object.assign(TELAS, TELAS_PNEUS, TELAS_OLEO);
 
 const filtrosHtml = (id, texto, seletores = []) => `<div class="filtros" data-filtros="${id}"><input type="search" data-q placeholder="${texto}" aria-label="${texto}">${seletores.map(([k, todos, lista]) => `<select data-f="${k}" aria-label="${todos}">${opcoes([['', todos], ...lista])}</select>`).join('')}<span class="sub" data-n></span></div>`;
 const distintos = (lista, campo) => [...new Set(lista.map((x) => x[campo]).filter(Boolean))].sort().map((x) => [x, x]);
@@ -555,7 +557,7 @@ async function tela() {
   try {
     const [t, cont] = await Promise.all([TELAS[nome](id), eu.perfil === 'mecanico' ? {} : api('/contadores').catch(() => ({}))]);
     if (vez !== pedido) return; // o usuário já mudou de tela
-    const rotaMenu = rota === 'importar' ? (id === 'itens' ? 'almox' : id) : rota;
+    const rotaMenu = rota === 'importar' ? (id === 'itens' ? 'almox' : id) : rota === 'leituras' ? 'oleo' : rota;
     app.innerHTML = `<div class="shell${ler('menu') === 'recolhido' ? ' recolhido' : ''}">${menu(rotaMenu, cont)}<main>${barraTopo}${t.html}</main></div>`;
     const shell = $('.shell');
     $('#recolher').onclick = () => { guardar('menu', shell.classList.toggle('recolhido') ? 'recolhido' : ''); };

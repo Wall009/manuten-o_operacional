@@ -36,3 +36,14 @@ Há transferência entre eles. Na planilha de produtos, use uma linha por produt
 - **OS do tipo Pneu**: toque no pneu no desenho e escolha trocar, rodízio, conserto, recapagem ou descarte. Os pneus mudam de lugar quando a OS é concluída; cancelar a OS não muda nada.
 - Sem lista, dá para começar digitando o nº do pneu que sai: ele entra no cadastro quando a OS é concluída.
 - Conserto sem pneu substituto é feito no próprio veículo. Os km rodados contam a partir do km informado na instalação.
+
+## Troca de óleo automática (1.4.0)
+
+Caminhões a cada 15.000 km (aviso com 1.500 km) e máquinas a cada 250 h (aviso com 25 h); o intervalo pode ser mudado por veículo. Ao chegar no aviso, o sistema abre a OS sozinho; ao concluir a OS de óleo, a contagem recomeça.
+
+No EasyPanel, em variáveis de ambiente do app da Oficina:
+
+- `TCFLEET_HEADER`: o **nome** do cabeçalho da credencial usada no n8n (vazio = `Authorization`).
+- `TCFLEET_KEY`: o **valor** completo desse cabeçalho.
+
+O app consulta o TC Fleet ao iniciar e a cada 15 minutos (a primeira consulta traz os últimos 60 dias). Depois, na tela **Troca de óleo > Leituras e última troca**: ligue cada máquina ao cadastro, informe a última troca (ou importe a planilha) e resolva as leituras marcadas para conferir.

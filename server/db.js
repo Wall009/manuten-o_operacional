@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const { Pool, types } = require('pg');
 types.setTypeParser(1700, (v) => (v === null ? null : parseFloat(v)));
+types.setTypeParser(1082, (v) => v); // datas sem hora chegam como texto
 types.setTypeParser(20, (v) => (v === null ? null : parseInt(v, 10)));
 
 const cfg = process.env.DB_HOST

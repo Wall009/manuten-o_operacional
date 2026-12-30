@@ -91,3 +91,17 @@ CREATE TABLE IF NOT EXISTS pneu_eventos (
   id SERIAL PRIMARY KEY, pneu_id INT NOT NULL REFERENCES pneus(id), os_id INT REFERENCES ordens(id), tipo TEXT NOT NULL,
   veiculo_id INT REFERENCES veiculos(id), posicao TEXT, km INT, sulco NUMERIC(5,1), detalhe TEXT, usuario TEXT NOT NULL,
   criado_em TIMESTAMPTZ NOT NULL DEFAULT now());
+
+-- troca de óleo por km (caminhões) ou horas (máquinas), com leituras vindas do TC Fleet
+ALTER TABLE veiculos ADD COLUMN IF NOT EXISTS leitura NUMERIC(12,1), ADD COLUMN IF NOT EXISTS leitura_em TIMESTAMPTZ,
+  ADD COLUMN IF NOT EXISTS tcfleet_nome TEXT, ADD COLUMN IF NOT EXISTS oleo_intervalo INT,
+  ADD COLUMN IF NOT EXISTS oleo_ultima NUMERIC(12,1), ADD COLUMN IF NOT EXISTS oleo_ultima_em DATE;
+CREATE UNIQUE INDEX IF NOT EXISTS um_nome_tcfleet ON veiculos (tcfleet_nome) WHERE tcfleet_nome IS NOT NULL;
+ALTER TABLE ordens ADD COLUMN IF NOT EXISTS oleo_ciclo NUMERIC(12,1);
+CREATE TABLE IF NOT EXISTS leituras (
+  id SERIAL PRIMARY KEY, tc_id TEXT UNIQUE, nome TEXT NOT NULL, medida TEXT NOT NULL CHECK (medida IN ('km','h')),
+  valor NUMERIC(12,1) NOT NULL, data TIMESTAMPTZ NOT NULL, veiculo_id INT REFERENCES veiculos(id),
+  status TEXT NOT NULL DEFAULT 'nova' CHECK (status IN ('nova','ok','conferir','ignorada','sem_veiculo')), motivo TEXT, decidido_por TEXT);
+ALTER TABLE leituras ADD COLUMN IF NOT EXISTS anterior NUMERIC(12,1); -- última leitura que o TC Fleet tinha
+CREATE INDEX IF NOT EXISTS leituras_status ON leituras (status);
+CREATE TABLE IF NOT EXISTS estado (chave TEXT PRIMARY KEY, valor TEXT, quando TIMESTAMPTZ NOT NULL DEFAULT now());

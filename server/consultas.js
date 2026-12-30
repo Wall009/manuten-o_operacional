@@ -1,12 +1,15 @@
 'use strict';
 const { q } = require('./db');
+const { situacao } = require('./oleo');
+const oleoVencendo = async () => (await q('SELECT * FROM veiculos WHERE ativo AND oleo_ultima IS NOT NULL AND leitura IS NOT NULL')).rows
+  .map((v) => ({ id: v.id, placa: v.placa, ...situacao(v) })).filter((s) => ['vencendo', 'atrasada'].includes(s.estado)).sort((a, b) => a.falta - b.falta);
 const MES = "date_trunc('month', now() AT TIME ZONE 'America/Sao_Paulo') AT TIME ZONE 'America/Sao_Paulo'";
 
 module.exports = (router, { wrap, erro, inteiro, txt, BALCAO, LISTA_OS, ORDEM }) => {
-  router.get('/contadores', BALCAO, wrap(async (_req, res) => res.json((await q(`SELECT
+  router.get('/contadores', BALCAO, wrap(async (_req, res) => res.json({ oleo: (await oleoVencendo()).length, ...(await q(`SELECT
       (SELECT COUNT(*)::int FROM ordens WHERE status IN ('aberta','execucao')) AS os,
       (SELECT COUNT(*)::int FROM itens WHERE ativo AND minimo > 0 AND saldo < minimo) AS almox,
-      (SELECT COUNT(*)::int FROM pedidos WHERE entrada_em IS NULL AND etapa <> 'cancelado') AS compras`)).rows[0])));
+      (SELECT COUNT(*)::int FROM pedidos WHERE entrada_em IS NULL AND etapa <> 'cancelado') AS compras`)).rows[0] })));
 
   router.get('/painel', BALCAO, wrap(async (_req, res) => {
     const [ind, agora, custo, parado, pecas, baixo, compras] = await Promise.all([
@@ -28,7 +31,7 @@ module.exports = (router, { wrap, erro, inteiro, txt, BALCAO, LISTA_OS, ORDEM })
       q(`SELECT p.id, p.os_id, p.numero_compras, p.etapa, p.erro, EXTRACT(DAY FROM now() - p.criado_em)::int AS dias FROM pedidos p
           WHERE p.entrada_em IS NULL AND (p.etapa <> 'cancelado' OR p.criado_em > now() - interval '15 days') ORDER BY p.id LIMIT 12`),
     ]);
-    res.json({ ...ind.rows[0], agora: agora.rows, custo: custo.rows, parado: parado.rows, pecas: pecas.rows, baixo: baixo.rows, compras: compras.rows });
+    res.json({ ...ind.rows[0], agora: agora.rows, custo: custo.rows, parado: parado.rows, pecas: pecas.rows, baixo: baixo.rows, compras: compras.rows, oleo: await oleoVencendo() });
   }));
 
   // busca geral: veículo, OS, peça e pedido
